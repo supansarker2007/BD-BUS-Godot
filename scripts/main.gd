@@ -9,6 +9,37 @@ const TILE_RADIUS := 1
 const STREAM_INTERVAL := 0.35
 const GROUND_Y := 0.07
 
+## Time-of-day presets. night: 0 = day, 1 = full night; headlights: 0..1.
+const TIME_PRESETS := [
+	{
+		"name": "Afternoon", "sky_top": Color(0.22, 0.44, 0.78), "sky_horizon": Color(0.94, 0.80, 0.62),
+		"sky_curve": 0.11, "sky_energy": 1.0, "sun_angle": 12.0,
+		"ground_bottom": Color(0.24, 0.27, 0.19), "ground_horizon": Color(0.94, 0.80, 0.62),
+		"sun_rot": Vector3(-27.0, -58.0, 0.0), "sun_color": Color(1.0, 0.86, 0.68), "sun_energy": 1.45,
+		"ambient": Color(0.66, 0.67, 0.76), "amb_energy": 0.80,
+		"fog_color": Color(0.91, 0.80, 0.66), "fog_density": 0.00030, "fog_sky": 0.28,
+		"night": 0.0, "shadow": true, "headlights": 0.0,
+	},
+	{
+		"name": "Golden evening", "sky_top": Color(0.18, 0.28, 0.58), "sky_horizon": Color(1.0, 0.56, 0.28),
+		"sky_curve": 0.17, "sky_energy": 1.0, "sun_angle": 16.0,
+		"ground_bottom": Color(0.22, 0.20, 0.16), "ground_horizon": Color(1.0, 0.60, 0.32),
+		"sun_rot": Vector3(-9.0, -72.0, 0.0), "sun_color": Color(1.0, 0.60, 0.30), "sun_energy": 1.15,
+		"ambient": Color(0.62, 0.50, 0.50), "amb_energy": 0.64,
+		"fog_color": Color(0.98, 0.66, 0.40), "fog_density": 0.00052, "fog_sky": 0.36,
+		"night": 0.45, "shadow": true, "headlights": 0.4,
+	},
+	{
+		"name": "Night", "sky_top": Color(0.015, 0.025, 0.06), "sky_horizon": Color(0.09, 0.11, 0.19),
+		"sky_curve": 0.09, "sky_energy": 1.0, "sun_angle": 6.0,
+		"ground_bottom": Color(0.03, 0.035, 0.05), "ground_horizon": Color(0.10, 0.12, 0.20),
+		"sun_rot": Vector3(-52.0, -40.0, 0.0), "sun_color": Color(0.55, 0.64, 0.90), "sun_energy": 0.28,
+		"ambient": Color(0.20, 0.24, 0.36), "amb_energy": 0.50,
+		"fog_color": Color(0.06, 0.08, 0.14), "fog_density": 0.00060, "fog_sky": 0.20,
+		"night": 1.0, "shadow": false, "headlights": 1.0,
+	},
+]
+
 var tile_manager: Node
 var bus: VehicleBody3D
 var cam: Camera3D
@@ -18,6 +49,13 @@ var traffic: Node3D
 var world_detail: Node3D
 var scenery: Node3D
 var sound: Node
+var street_detail: Node3D
+var _env: Environment
+var _sky_mat: ProceduralSkyMaterial
+var _sun: DirectionalLight3D
+var _headlights: Array = []
+var _tod_index := 0
+var _night := 0.0
 
 var _manifest_ok := false
 var _start_key := ""
@@ -82,6 +120,15 @@ func _ready() -> void:
 	add_child(sound)
 	sound.setup(bus)
 
+	# Roadside detail near the bus only: street lamps and signboards.
+	street_detail = preload("res://scripts/street_detail.gd").new()
+	street_detail.name = "StreetDetail"
+	add_child(street_detail)
+	_setup_bus_lights()
+	hud.time_cycled.connect(_on_time_cycled)
+	_apply_time_of_day(0)
+	hud.set_time_name(str(TIME_PRESETS[0]["name"]))
+
 	tile_manager = preload("res://scripts/tile_manager.gd").new()
 	tile_manager.name = "TileManager"
 	add_child(tile_manager)
@@ -132,6 +179,7 @@ func _update_streaming(force: bool) -> void:
 			rec["node"].queue_free()
 			_loaded.erase(key)
 			traffic.remove_tile(key)
+			street_detail.remove_tile(key)
 	if _manifest_ok:
 		world_detail.on_tiles_changed(_loaded.keys())
 		scenery.on_tiles_changed(_loaded.keys())
@@ -150,6 +198,7 @@ func _on_tile_ready(key: String, features: Array) -> void:
 	add_child(node)
 	road_index.add_tile(key, features)
 	traffic.add_tile(key, features)
+	street_detail.add_tile(key, features)
 	_loaded[key] = {"node": node, "roads": int(built["roads"]), "segments": int(built["segments"]), "iy": info["iy"], "ix": info["ix"]}
 	_road_total += int(built["roads"])
 	world_detail.on_tiles_changed(_loaded.keys())
@@ -276,7 +325,8 @@ func _process(delta: float) -> void:
 	# Living world around the bus: NPC traffic, buildings and scenery.
 	var bus_pos: Vector3 = bus.global_position
 	traffic.update(delta, bus_pos, bus.linear_velocity)
-	scenery.update(bus_pos)
+	scenery.update(bus_pos, _night)
+	street_detail.update(delta, bus_pos, _night)
 	if _manifest_ok:
 		var geo_now := Geo.world_to_lat_lon(bus_pos)
 		var key_now := Geo.tile_key(geo_now.x, geo_now.y, tile_manager.tile_degrees)
@@ -296,6 +346,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_on_indicator_changed(-1)
 			KEY_E:
 				_on_indicator_changed(1)
+			KEY_T:
+				_on_time_cycled()
 
 
 func _on_cycle_camera() -> void:
@@ -328,44 +380,113 @@ func _on_horn_changed(on: bool) -> void:
 		bus.set_horn(on)
 
 
+## Cycles warm afternoon -> golden evening -> night.
+func _on_time_cycled() -> void:
+	_apply_time_of_day((_tod_index + 1) % TIME_PRESETS.size())
+	if hud != null:
+		hud.set_time_name(str(TIME_PRESETS[_tod_index]["name"]))
+
+
+func _apply_time_of_day(index: int) -> void:
+	_tod_index = clampi(index, 0, TIME_PRESETS.size() - 1)
+	var p: Dictionary = TIME_PRESETS[_tod_index]
+	_night = float(p["night"])
+	if _sky_mat != null:
+		_sky_mat.sky_top_color = p["sky_top"]
+		_sky_mat.sky_horizon_color = p["sky_horizon"]
+		_sky_mat.sky_curve = float(p["sky_curve"])
+		_sky_mat.sky_energy_multiplier = float(p["sky_energy"])
+		_sky_mat.ground_bottom_color = p["ground_bottom"]
+		_sky_mat.ground_horizon_color = p["ground_horizon"]
+		_sky_mat.sun_angle_max = float(p["sun_angle"])
+		_sky_mat.sun_curve = 0.08
+	if _env != null:
+		_env.ambient_light_color = p["ambient"]
+		_env.ambient_light_energy = float(p["amb_energy"])
+		_env.fog_light_color = p["fog_color"]
+		_env.fog_density = float(p["fog_density"])
+		_env.fog_sky_affect = float(p["fog_sky"])
+		RenderingServer.set_default_clear_color(p["fog_color"])
+	if _sun != null:
+		_sun.rotation_degrees = p["sun_rot"]
+		_sun.light_color = p["sun_color"]
+		_sun.light_energy = float(p["sun_energy"])
+		_sun.shadow_enabled = bool(p["shadow"])
+	# Tell the world parts how dark it is: lit windows, lamp glow, tail lights.
+	if world_detail != null:
+		world_detail.set_night(_night)
+	if scenery != null:
+		scenery.set_night(_night)
+	if street_detail != null:
+		street_detail.set_night(_night)
+	if traffic != null:
+		traffic._m_tail.emission_energy_multiplier = lerpf(0.7, 2.8, _night)
+		traffic._m_light.emission_energy_multiplier = lerpf(1.0, 2.2, _night)
+	var hl := float(p["headlights"])
+	for l in _headlights:
+		l.light_energy = 7.5 * hl
+		l.visible = hl > 0.01
+	if bus != null and bus.model != null and bus.model._mat.has("headlight"):
+		bus.model._mat["headlight"].emission_energy_multiplier = 1.4 + 2.6 * hl
+
+
+## Two spot lights on the bus front for night driving (no shadows: cheap).
+func _setup_bus_lights() -> void:
+	for x in [-0.86, 0.86]:
+		var l := SpotLight3D.new()
+		l.name = "Headlight"
+		l.position = Vector3(float(x), 1.26, -5.64)
+		l.rotation_degrees = Vector3(-7.0, 0.0, 0.0)
+		l.spot_range = 52.0
+		l.spot_angle = 30.0
+		l.spot_attenuation = 1.1
+		l.spot_angle_attenuation = 0.8
+		l.light_color = Color(1.0, 0.94, 0.80)
+		l.light_energy = 0.0
+		l.shadow_enabled = false
+		l.visible = false
+		bus.add_child(l)
+		_headlights.append(l)
+
+
 func _build_environment() -> void:
-	var env := Environment.new()
-	env.background_mode = Environment.BG_SKY
+	_env = Environment.new()
+	_env.background_mode = Environment.BG_SKY
 	var sky := Sky.new()
-	var sky_mat := ProceduralSkyMaterial.new()
-	# Warm afternoon sky: blue above, golden near the horizon.
-	sky_mat.sky_top_color = Color(0.22, 0.44, 0.78)
-	sky_mat.sky_horizon_color = Color(0.94, 0.80, 0.62)
-	sky_mat.sky_curve = 0.11
-	sky_mat.ground_bottom_color = Color(0.24, 0.27, 0.19)
-	sky_mat.ground_horizon_color = Color(0.94, 0.80, 0.62)
-	sky_mat.sun_angle_max = 12.0
-	sky_mat.sun_curve = 0.08
-	sky.sky_material = sky_mat
-	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.66, 0.67, 0.76)
-	env.ambient_light_energy = 0.80
-	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
-	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	env.fog_enabled = true
-	env.fog_light_color = Color(0.91, 0.80, 0.66)
-	env.fog_density = 0.00030
-	env.fog_sky_affect = 0.28
+	_sky_mat = ProceduralSkyMaterial.new()
+	# Gradient sky with a sun disc and a wide horizon haze (values set per preset).
+	_sky_mat.sky_top_color = Color(0.22, 0.44, 0.78)
+	_sky_mat.sky_horizon_color = Color(0.94, 0.80, 0.62)
+	_sky_mat.sky_curve = 0.11
+	_sky_mat.ground_bottom_color = Color(0.24, 0.27, 0.19)
+	_sky_mat.ground_horizon_color = Color(0.94, 0.80, 0.62)
+	_sky_mat.sun_angle_max = 12.0
+	_sky_mat.sun_curve = 0.08
+	sky.sky_material = _sky_mat
+	_env.sky = sky
+	_env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	_env.ambient_light_color = Color(0.66, 0.67, 0.76)
+	_env.ambient_light_energy = 0.80
+	_env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	_env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	_env.fog_enabled = true
+	_env.fog_light_color = Color(0.91, 0.80, 0.66)
+	_env.fog_density = 0.00030
+	_env.fog_sky_affect = 0.28
 	var we := WorldEnvironment.new()
 	we.name = "WorldEnvironment"
-	we.environment = env
+	we.environment = _env
 	add_child(we)
 
-	var sun := DirectionalLight3D.new()
-	sun.name = "Sun"
-	sun.rotation_degrees = Vector3(-27.0, -58.0, 0.0)
-	sun.light_energy = 1.45
-	sun.light_color = Color(1.0, 0.86, 0.68)
-	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 190.0
-	sun.shadow_bias = 0.04
-	add_child(sun)
+	_sun = DirectionalLight3D.new()
+	_sun.name = "Sun"
+	_sun.rotation_degrees = Vector3(-27.0, -58.0, 0.0)
+	_sun.light_energy = 1.45
+	_sun.light_color = Color(1.0, 0.86, 0.68)
+	_sun.shadow_enabled = true
+	_sun.directional_shadow_max_distance = 190.0
+	_sun.shadow_bias = 0.04
+	add_child(_sun)
 
 
 func _build_ground() -> void:
