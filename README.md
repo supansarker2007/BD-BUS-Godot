@@ -4,6 +4,35 @@ Native Android version of the BD BUS game, made with Godot 4.3, GDScript and the
 GL Compatibility renderer (for phones). This repository shows the real
 OpenStreetMap road map of Bangladesh in 3D and lets you drive a bus on it.
 
+## New in 0.7.0 (route and passengers)
+
+- **Bus stops**: real bus stops from the OSM POI data (`amenity=bus_station` /
+  bus stop tags, cached on the device like the other map data) are shown as a
+  pole, a green sign board and a name label near the bus. Where the road has no
+  real stop, the route gets a stop point on a sensible stretch of road. Each
+  route stop has a pole and sign; the next stop has an amber sign, a tall
+  glowing beacon pillar and a floating "NEXT STOP" name label.
+- **Route**: a chain of 6 stops built from the real road network in the start
+  area along Airport Road, 150 m apart, served in order. A stop near a real OSM
+  bus stop snaps to it and uses its real name (for example
+  "Kuril Bishwa Road Bus Stop"); the other stops get clear road names
+  ("Airport Road Stop 1", ...). The bus starts facing the first stop.
+- **On-screen guide**: a yellow arrow at the top turns toward the next stop,
+  next to the stop name, stop number and distance in metres.
+- **DOOR button** next to the handbrake (key `B`): opens or closes the door.
+  It glows green while the door is open and a two-note chime sounds.
+- **Passengers and fare**: stop inside the stop circle (16 m) at low speed
+  (4 km/h or less) with the door open: the stop is served, the fare is taken
+  for the passengers on board (**Tk 12 per passenger**), then 3 to 9 new
+  passengers board one by one (a small tick per passenger, count up, money up).
+  Capacity is 36. The HUD shows `PASSENGERS n - MONEY Tk n` and a short line
+  with the stop name and the last event ("Served ... +Tk ...", "n boarded",
+  "Skipped ... -Tk 20").
+- **SKIP button** (key `K`): skip the next stop for a small penalty
+  (Tk 20, never below zero) so the player is never stuck. After the last stop
+  the route starts again (route loops).
+- **HUD top line**: next stop name, stop number, distance, passengers, money.
+
 ## New in 0.6.0 (look)
 
 - **Sky, light and time of day**: gradient sky with a sun disc and horizon haze,
@@ -105,16 +134,16 @@ OpenStreetMap road map of Bangladesh in 3D and lets you drive a bus on it.
 
 Not in this version yet: collision between NPC vehicles and each other
 (they still stop behind each other with the distance logic), traffic signals,
-pedestrians and navigation for the bus itself.
+pedestrians, other buses serving the stops, and a timetable.
 
 ## Download the APK (no computer needed)
 
 1. Open the **Releases** page: `https://github.com/supansarker2007/BD-BUS-Godot/releases`.
-2. Open the newest release, for example **BD BUS (Godot) v0.6.0**.
+2. Open the newest release, for example **BD BUS (Godot) v0.7.0**.
 3. Under **Assets**, tap one APK:
-   - `BD-BUS-Godot-0.6.0-release.apk` — recommended for playing (faster,
+   - `BD-BUS-Godot-0.7.0-release.apk` — recommended for playing (faster,
      smaller).
-   - `BD-BUS-Godot-0.6.0-debug.apk` — debug build.
+   - `BD-BUS-Godot-0.7.0-debug.apk` — debug build.
 4. Tap the APK. If Android asks, allow **Install unknown apps** for the browser
    or file manager you used.
 5. If an older BD BUS is already installed and Android says the package
@@ -126,18 +155,20 @@ The same APKs are also kept in the build run's **Artifacts** section as a zip.
 ## Make a new build with a version
 
 1. GitHub → **Actions** → **Build Android APK** → **Run workflow**.
-2. Type a version (for example `0.6.0`) and pick `debug` or `release`.
+2. Type a version (for example `0.7.0`) and pick `debug` or `release`.
 3. Run it. The APK is in the run's **Artifacts** section and in a release
-   tagged `v<version>-<build type>` (for example `v0.6.0-debug`).
+   tagged `v<version>-<build type>` (for example `v0.7.0-debug`).
 
 Every push to `main` builds **both** the release and the debug APK and
-publishes them on the release tagged `v<version>` (for example `v0.6.0`).
+publishes them on the release tagged `v<version>` (for example `v0.7.0`).
 
 ## Controls
 
 - Touch **◀ ▶** to steer, **▲** to accelerate, **▼** to brake and reverse.
 - **D / N / R** on the gear button cycles the gear.
 - **HB** is the handbrake (hold it).
+- **DOOR** opens or closes the bus door (needed to serve a stop).
+- **SKIP** skips the next stop for a small money penalty (Tk 20).
 - **L / R** switch the left or right indicator on/off.
 - **HORN** sounds the horn while held.
 - **CAM** changes the camera view (near chase, far chase, top view, driver).
@@ -147,7 +178,7 @@ publishes them on the release tagged `v<version>` (for example `v0.6.0`).
   cabin).
 - On a desktop keyboard: `W A S D` or arrow keys drive, `Space` handbrake,
   `G` gear, `H` horn, `Q` / `E` indicators, `C` camera view, `R` resets the
-  camera, `T` time of day.
+  camera, `T` time of day, `B` door, `K` skip stop.
 
 ## Signing
 
@@ -165,12 +196,19 @@ checks the package name, app label, icon and launcher activity with `aapt2`.
   GitHub Pages `map-data/` folder.
 - Tile grid: 0.05° (about 5.5 km). Tile file name is `floor(lat/0.05)_floor(lon/0.05)`.
 - Each road tile is a gzip JSON array of features with `tags` and `geometry`.
+- Bus stop POIs come from `map-data/poi/<tile>.json.gz`, cached in
+  `user://map_cache/poi/`.
 
 ## Project layout
 
 - `main.tscn` — main scene (root node runs `scripts/main.gd`).
-- `scripts/main.gd` — sky and time-of-day presets, sun, ground, bus headlights,
-  tile streaming, surface index.
+- `scripts/main_env.gd` — base script of main: sky and time-of-day presets,
+  sun, fog, world environment and bus headlights.
+- `scripts/main.gd` — ground, tile streaming, surface index, controls and the
+  connection to traffic, scenery, route and HUD.
+- `scripts/route.gd` + `scripts/route_base.gd` — bus stops and route from the
+  road network and OSM bus stops, stop poles / signs / beacon, passengers,
+  fare, money, skip and the HUD texts.
 - `scripts/geo.gd` — lat/lon to world metres, road width, road surface class,
   grip and rolling resistance per surface.
 - `scripts/tile_manager.gd` — manifest, tile download from GitHub Pages, cache,
@@ -191,12 +229,14 @@ checks the package name, app label, icon and launcher activity with `aapt2`.
   fetch helpers.
 - `scripts/street_detail.gd` — street lamps with light pools and signboards
   along main roads near the bus.
-- `scripts/sound.gd` — procedural engine, tyre, brake, impact and city sounds.
+- `scripts/sound.gd` — procedural engine, tyre, brake, impact, city, boarding
+  tick and door chime sounds.
 - `scripts/bus.gd` — bus physics (VehicleBody3D), gears, brakes, surfaces,
   horn and indicators.
 - `scripts/bus_model.gd` — BRTC-style coach model, interior and lamps.
 - `scripts/camera_rig.gd` — chase, far, top and driver cameras with drag/zoom.
-- `scripts/hud.gd` — touch buttons and status/speed text.
+- `scripts/hud.gd` — touch buttons (including DOOR and SKIP), route arrow,
+  route / passenger / money texts and status/speed text.
 - `icons/` — launcher icon and adaptive icon images.
 - `android/bdbus.keystore` — signing keystore for debug and release APKs.
 - `export_presets.cfg` — Android export preset (arm64-v8a, GL Compatibility).
