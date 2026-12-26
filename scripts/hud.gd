@@ -226,7 +226,7 @@ func _input(event: InputEvent) -> void:
 					_:
 						_refresh_outputs()
 			elif event.position.x > get_viewport().get_visible_rect().size.x * 0.30:
-				_touches[idx] = "cam_drag"
+				start_camera_drag(idx)
 		else:
 			if _touches.has(idx):
 				var owner_id: String = _touches[idx]
@@ -240,6 +240,10 @@ func _input(event: InputEvent) -> void:
 		var idx: int = event.index
 		if _touches.has(idx) and _touches[idx] == "cam_drag":
 			camera_dragged.emit(event.relative)
+
+
+func start_camera_drag(idx: int) -> void:
+	_touches[idx] = "cam_drag"
 
 
 func _refresh_outputs() -> void:
