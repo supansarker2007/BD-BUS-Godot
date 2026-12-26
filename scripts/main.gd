@@ -14,6 +14,9 @@ var bus: VehicleBody3D
 var cam: Camera3D
 var hud: CanvasLayer
 var road_index: RefCounted
+var traffic: Node3D
+var world_detail: Node3D
+var scenery: Node3D
 
 var _manifest_ok := false
 var _start_key := ""
@@ -35,6 +38,19 @@ func _ready() -> void:
 	_build_ground()
 
 	road_index = preload("res://scripts/road_index.gd").new()
+
+	traffic = preload("res://scripts/traffic.gd").new()
+	traffic.name = "Traffic"
+	traffic.road_index = road_index
+	add_child(traffic)
+
+	world_detail = preload("res://scripts/world_detail.gd").new()
+	world_detail.name = "WorldDetail"
+	add_child(world_detail)
+
+	scenery = preload("res://scripts/scenery.gd").new()
+	scenery.name = "Scenery"
+	add_child(scenery)
 
 	bus = preload("res://scripts/bus.gd").new()
 	bus.name = "Bus"
@@ -68,8 +84,9 @@ func _ready() -> void:
 	tile_manager.start()
 
 
-func _on_manifest(_manifest: Dictionary) -> void:
+func _on_manifest(manifest: Dictionary) -> void:
 	_manifest_ok = true
+	world_detail.on_manifest(manifest)
 	_start_key = Geo.tile_key(START_LAT, START_LON, tile_manager.tile_degrees)
 	_update_streaming(true)
 
@@ -107,7 +124,12 @@ func _update_streaming(force: bool) -> void:
 			road_index.remove_tile(key)
 			rec["node"].queue_free()
 			_loaded.erase(key)
+			traffic.remove_tile(key)
+	if _manifest_ok:
+		world_detail.on_tiles_changed(_loaded.keys())
+		scenery.on_tiles_changed(_loaded.keys())
 	_refresh_status()
+
 
 
 func _on_tile_ready(key: String, features: Array) -> void:
@@ -120,8 +142,11 @@ func _on_tile_ready(key: String, features: Array) -> void:
 	node.name = "Tile_" + key
 	add_child(node)
 	road_index.add_tile(key, features)
+	traffic.add_tile(key, features)
 	_loaded[key] = {"node": node, "roads": int(built["roads"]), "segments": int(built["segments"]), "iy": info["iy"], "ix": info["ix"]}
 	_road_total += int(built["roads"])
+	world_detail.on_tiles_changed(_loaded.keys())
+	scenery.on_tiles_changed(_loaded.keys())
 	if key == _start_key and not _placed:
 		var start := _find_start_on_roads(features)
 		if not start.is_empty():
@@ -240,6 +265,15 @@ func _process(delta: float) -> void:
 	if _stream_timer >= STREAM_INTERVAL:
 		_stream_timer = 0.0
 		_update_streaming(false)
+
+	# Living world around the bus: NPC traffic, buildings and scenery.
+	var bus_pos: Vector3 = bus.global_position
+	traffic.update(delta, bus_pos, bus.linear_velocity)
+	scenery.update(bus_pos)
+	if _manifest_ok:
+		var geo_now := Geo.world_to_lat_lon(bus_pos)
+		var key_now := Geo.tile_key(geo_now.x, geo_now.y, tile_manager.tile_degrees)
+		world_detail.update(delta, bus_pos, key_now)
 
 
 func _unhandled_input(event: InputEvent) -> void:
