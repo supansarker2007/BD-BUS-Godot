@@ -6,6 +6,8 @@ extends Node3D
 ## - POI name boards from the real OSM POI data.
 ## Landcover and POI files are small and are fetched for every loaded tile
 ## and cached on the device; only features near the player are drawn.
+## Trees near the player get a thin trunk collider; water and landcover have
+## no collider (the bus can drive into water as water).
 
 const BASE_URL := "https://supansarker2007.github.io/BD-BUS/map-data/"
 const CACHE_DIR := "user://map_cache"
@@ -13,6 +15,8 @@ const SCENERY_RADIUS := 330.0
 const LABEL_RADIUS := 140.0
 const MAX_LABELS := 18
 const MAX_TREES := 260
+const TREE_COLLISION_RADIUS := 130.0
+const TREE_COLLISION_MAX := 70
 const REBUILD_MOVE := 105.0
 const MAX_ACTIVE := 2
 
@@ -36,6 +40,8 @@ var _scenery_node: Node3D = null
 var _poi_node: Node3D = null
 var _scenery_center := Vector3(INF, 0.0, INF)
 var _scenery_dirty := true
+var _tree_collider: StaticBody3D = null
+var _tree_shapes := 0
 
 var _m_land: StandardMaterial3D
 var _m_water: StandardMaterial3D
@@ -236,6 +242,16 @@ func _build_scenery(player_pos: Vector3) -> void:
 	if _poi_node != null:
 		_poi_node.queue_free()
 		_poi_node = null
+	if _tree_collider != null:
+		_tree_collider.queue_free()
+		_tree_collider = null
+	_tree_shapes = 0
+	# Thin trunk colliders for nearby trees. Water and landcover stay walkable.
+	_tree_collider = StaticBody3D.new()
+	_tree_collider.name = "TreeColliders"
+	_tree_collider.collision_layer = 1
+	_tree_collider.collision_mask = 0
+	add_child(_tree_collider)
 	_scenery_center = player_pos
 	_scenery_dirty = false
 	var lv := PackedVector3Array()
@@ -499,3 +515,16 @@ func _add_tree(tv: PackedVector3Array, tn: PackedVector3Array, tc: PackedColorAr
 		for k in 6:
 			tn.append(nm)
 			tc.append(green if k < 3 else dark)
+	# Thin trunk collider for trees near the player (layer 1: blocks the bus).
+	if _tree_collider != null and _tree_shapes < TREE_COLLISION_MAX:
+		var cdx := x - _scenery_center.x
+		var cdz := z - _scenery_center.z
+		if cdx * cdx + cdz * cdz <= TREE_COLLISION_RADIUS * TREE_COLLISION_RADIUS:
+			_tree_shapes += 1
+			var cs := CollisionShape3D.new()
+			var cyl := CylinderShape3D.new()
+			cyl.radius = 0.24
+			cyl.height = 2.4
+			cs.shape = cyl
+			cs.position = Vector3(x, 1.25, z)
+			_tree_collider.add_child(cs)
