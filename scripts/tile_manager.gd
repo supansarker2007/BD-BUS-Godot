@@ -24,6 +24,17 @@ var _active: int = 0
 
 func start() -> void:
 	DirAccess.make_dir_recursive_absolute(CACHE_DIR)
+	# Use the cached manifest first so buildings and tiles work offline too.
+	var cache_path := CACHE_DIR + "/manifest.json"
+	if FileAccess.file_exists(cache_path):
+		var parsed = JSON.parse_string(FileAccess.get_file_as_string(cache_path))
+		if parsed is Dictionary and parsed.has("tileDegrees"):
+			manifest = parsed
+			var td0 := float(manifest["tileDegrees"])
+			if td0 > 0.001 and td0 < 1.0:
+				tile_degrees = td0
+			manifest_ready.emit(manifest)
+			return
 	_request_manifest()
 
 
@@ -44,6 +55,10 @@ func _on_manifest_done(result: int, code: int, _headers: PackedStringArray, body
 		var parsed = JSON.parse_string(body.get_string_from_utf8())
 		if parsed is Dictionary:
 			manifest = parsed
+			var mf := FileAccess.open(CACHE_DIR + "/manifest.json", FileAccess.WRITE)
+			if mf != null:
+				mf.store_buffer(body)
+				mf.close()
 			if manifest.has("tileDegrees"):
 				var td := float(manifest["tileDegrees"])
 				if td > 0.001 and td < 1.0:
