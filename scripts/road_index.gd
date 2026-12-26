@@ -1,0 +1,96 @@
+extends RefCounted
+## Spatial lookup of real OSM road segments for fast surface queries under
+## the bus wheels. Segments come from the same tile features as the road mesh.
+## Grid cells are 64 m. Each tile adds its segments and removes them on unload.
+
+const CELL := 64.0
+
+var _cells: Dictionary = {}
+var _cells_by_tile: Dictionary = {}
+
+
+func add_tile(tile_key: String, features: Array) -> void:
+	if _cells_by_tile.has(tile_key):
+		remove_tile(tile_key)
+	var touched: Dictionary = {}
+	for feature in features:
+		if not (feature is Dictionary):
+			continue
+		var tags = feature.get("tags", {})
+		if not (tags is Dictionary):
+			continue
+		var highway := str(tags.get("highway", ""))
+		if not TileBuilder.ROAD_CLASSES.has(highway):
+			continue
+		var geometry: Array = feature.get("geometry", [])
+		if geometry.size() < 2:
+			continue
+		var surface := Geo.classify_surface(tags)
+		var half := Geo.road_width(tags) * 0.5
+		var last := Vector3.INF
+		for g in geometry:
+			if not (g is Dictionary):
+				last = Vector3.INF
+				continue
+			var p := Geo.geo_to_world(float(g.get("lat", 0.0)), float(g.get("lon", 0.0)))
+			if last != Vector3.INF:
+				var seg := p - last
+				var length_sq := seg.x * seg.x + seg.z * seg.z
+				if length_sq >= 0.01:
+					var rec := {"t": tile_key, "ax": last.x, "az": last.z, "bx": p.x, "bz": p.z, "abx": seg.x, "abz": seg.z, "ab_len2": length_sq, "half": half, "surface": surface}
+					_register(rec, touched)
+			last = p
+	_cells_by_tile[tile_key] = touched.keys()
+
+
+func remove_tile(tile_key: String) -> void:
+	if not _cells_by_tile.has(tile_key):
+		return
+	for cell in _cells_by_tile[tile_key]:
+		if not _cells.has(cell):
+			continue
+		var keep: Array = []
+		for rec in _cells[cell]:
+			if rec["t"] != tile_key:
+				keep.append(rec)
+		if keep.is_empty():
+			_cells.erase(cell)
+		else:
+			_cells[cell] = keep
+	_cells_by_tile.erase(tile_key)
+
+
+func _register(rec: Dictionary, touched: Dictionary) -> void:
+	var reach: float = float(rec["half"]) + 0.4
+	var min_x := floorf((minf(rec["ax"], rec["bx"]) - reach) / CELL)
+	var max_x := floorf((maxf(rec["ax"], rec["bx"]) + reach) / CELL)
+	var min_z := floorf((minf(rec["az"], rec["bz"]) - reach) / CELL)
+	var max_z := floorf((maxf(rec["az"], rec["bz"]) + reach) / CELL)
+	for cz in range(int(min_z), int(max_z) + 1):
+		for cx in range(int(min_x), int(max_x) + 1):
+			var cell := Vector2i(cx, cz)
+			touched[cell] = true
+			if not _cells.has(cell):
+				_cells[cell] = []
+			_cells[cell].append(rec)
+
+
+## Returns the road surface class under a world position ("dirt" off road).
+func surface_at(pos: Vector3) -> String:
+	var cell := Vector2i(int(floorf(pos.x / CELL)), int(floorf(pos.z / CELL)))
+	if not _cells.has(cell):
+		return "dirt"
+	var best := INF
+	var result := "dirt"
+	for rec in _cells[cell]:
+		var apx: float = pos.x - float(rec["ax"])
+		var apz: float = pos.z - float(rec["az"])
+		var t := clampf((apx * float(rec["abx"]) + apz * float(rec["abz"])) / float(rec["ab_len2"]), 0.0, 1.0)
+		var dx := apx - float(rec["abx"]) * t
+		var dz := apz - float(rec["abz"]) * t
+		var dist := sqrt(dx * dx + dz * dz)
+		var margin := dist - float(rec["half"])
+		if margin <= 0.4 and margin < best:
+			best = margin
+			result = str(rec["surface"])
+	return result

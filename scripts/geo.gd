@@ -86,6 +86,72 @@ static func _to_int(value) -> int:
 	return 0
 
 
+## Tyre grip on each real road surface (used for wheel friction).
+static func surface_grip(surface: String) -> float:
+	match surface:
+		"asphalt":
+			return 1.65
+		"concrete":
+			return 1.55
+		"brick":
+			return 1.35
+		"broken":
+			return 1.15
+		"gravel":
+			return 1.0
+		"dirt":
+			return 0.85
+		"construction":
+			return 0.65
+		"mud":
+			return 0.5
+	return 0.8
+
+
+## Rolling resistance on each surface (smaller is faster).
+static func surface_roll(surface: String) -> float:
+	match surface:
+		"asphalt":
+			return 0.012
+		"concrete":
+			return 0.013
+		"brick":
+			return 0.018
+		"broken":
+			return 0.022
+		"gravel":
+			return 0.035
+		"dirt":
+			return 0.045
+		"construction":
+			return 0.06
+		"mud":
+			return 0.09
+	return 0.03
+
+
+## Pretty name for the surface (HUD).
+static func surface_name(surface: String) -> String:
+	match surface:
+		"asphalt":
+			return "Asphalt"
+		"concrete":
+			return "Concrete"
+		"brick":
+			return "Brick"
+		"broken":
+			return "Broken road"
+		"gravel":
+			return "Gravel"
+		"dirt":
+			return "Dirt / grass"
+		"construction":
+			return "Construction"
+		"mud":
+			return "Mud"
+	return surface.capitalize()
+
+
 ## Surface class from OSM tags (asphalt, concrete, brick, dirt ...).
 static func classify_surface(tags: Dictionary) -> String:
 	var s := str(tags.get("surface", "")).strip_edges().to_lower()
