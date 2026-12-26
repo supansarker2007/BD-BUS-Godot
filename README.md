@@ -4,8 +4,22 @@ Native Android version of the BD BUS game, made with Godot 4.3, GDScript and the
 GL Compatibility renderer (for phones). This repository shows the real
 OpenStreetMap road map of Bangladesh in 3D and lets you drive a bus on it.
 
-## What is in this version (0.3.0)
+## What is in this version (0.4.0)
 
+- **Solid world: the bus collides with NPC vehicles.** Every NPC vehicle has a
+  box collider. The bus hits it with its normal `VehicleBody3D` physics and
+  stops or slows down on impact (it cannot pass through). On impact the NPC
+  enters a short wreck / pull-over state: it stops, is pushed away from the
+  bus, and is removed after about 2.6 seconds. NPC traffic keeps its normal
+  behaviour otherwise (left side, one-way roads, stopping distance, simple
+  avoidance, spawn / despawn radius).
+- **Solid world: the bus collides with buildings.** Every building near the
+  bus (within 170 m) gets one coarse static box shape around its real
+  footprint (smallest enclosing rectangle, real height). The bus cannot drive
+  through a house and feels the wall through its physics. Shapes are cheap
+  boxes in one static body and are skipped for far buildings. Trees near the
+  bus have a thin trunk collider. Water and landcover have no collider, so the
+  bus can still drive into water as water, not into a wall.
 - **NPC traffic on the real OSM roads**: cars, buses, rickshaws, CNG
   auto-rickshaws and motorcycles drive on the real road geometry of the
   loaded tiles, near the player only (spawn inside a radius, despawn when far).
@@ -53,18 +67,18 @@ OpenStreetMap road map of Bangladesh in 3D and lets you drive a bus on it.
 - App name **BD BUS**, own launcher icon (legacy + adaptive), and APKs signed
   with v1 + v2 + v3 signatures, built by GitHub Actions.
 
-Not in this version yet: collision between the bus and NPC vehicles or
-buildings (the bus can drive through them), traffic signals, pedestrians and
-navigation for the bus itself.
+Not in this version yet: collision between NPC vehicles and each other
+(they still stop behind each other with the distance logic), traffic signals,
+pedestrians and navigation for the bus itself.
 
 ## Download the APK (no computer needed)
 
 1. Open the **Releases** page: `https://github.com/supansarker2007/BD-BUS-Godot/releases`.
-2. Open the newest release, for example **BD BUS (Godot) v0.3.0**.
+2. Open the newest release, for example **BD BUS (Godot) v0.4.0**.
 3. Under **Assets**, tap one APK:
-   - `BD-BUS-Godot-0.3.0-release.apk` — recommended for playing (faster,
+   - `BD-BUS-Godot-0.4.0-release.apk` — recommended for playing (faster,
      smaller).
-   - `BD-BUS-Godot-0.3.0-debug.apk` — debug build.
+   - `BD-BUS-Godot-0.4.0-debug.apk` — debug build.
 4. Tap the APK. If Android asks, allow **Install unknown apps** for the browser
    or file manager you used.
 5. If an older BD BUS is already installed and Android says the package
@@ -76,12 +90,12 @@ The same APKs are also kept in the build run's **Artifacts** section as a zip.
 ## Make a new build with a version
 
 1. GitHub → **Actions** → **Build Android APK** → **Run workflow**.
-2. Type a version (for example `0.3.0`) and pick `debug` or `release`.
+2. Type a version (for example `0.4.0`) and pick `debug` or `release`.
 3. Run it. The APK is in the run's **Artifacts** section and in a release
-   tagged `v<version>-<build type>` (for example `v0.3.0-debug`).
+   tagged `v<version>-<build type>` (for example `v0.4.0-debug`).
 
 Every push to `main` builds **both** the release and the debug APK and
-publishes them on the release tagged `v<version>` (for example `v0.3.0`).
+publishes them on the release tagged `v<version>` (for example `v0.4.0`).
 
 ## Controls
 
@@ -126,11 +140,13 @@ checks the package name, app label, icon and launcher activity with `aapt2`.
 - `scripts/tile_builder.gd` — builds the 3D road mesh and road markings.
 - `scripts/road_index.gd` — fast lookup of the road surface under each wheel.
 - `scripts/traffic.gd` — NPC traffic (road graph, lanes, stopping distance,
-  simple avoidance, low-poly car/bus/rickshaw/CNG/motorcycle models).
+  simple avoidance, low-poly car/bus/rickshaw/CNG/motorcycle models, box
+  colliders and the wreck state on impact with the bus).
 - `scripts/world_detail.gd` — buildings from real OSM footprints, with height,
-  colours, doors and windows.
+  colours, doors and windows, and coarse box collision for nearby buildings.
 - `scripts/scenery.gd` — landcover polygons, trees and POI name boards from
-  the real OSM landcover and POI data.
+  the real OSM landcover and POI data, with thin trunk collision for nearby
+  trees.
 - `scripts/bus.gd` — bus physics (VehicleBody3D), gears, brakes, surfaces,
   horn and indicators.
 - `scripts/bus_model.gd` — BRTC-style coach model, interior and lamps.
