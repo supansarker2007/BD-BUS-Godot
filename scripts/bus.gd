@@ -1,99 +1,247 @@
-extends Node3D
-## Placeholder bus. Simple arcade driving for this milestone.
+extends VehicleBody3D
+## Real bus physics on Godot's raycast vehicle (VehicleBody3D + 4 VehicleWheel3D).
+## Mass, spring/damper suspension, tyre grip per real OSM road surface,
+## speed-sensitive steering, service brake, handbrake, D/N/R gear.
 ## Forward is -Z. Origin is on the ground under the bus centre.
 
+const WHEEL_RADIUS := 0.52
+const WHEEL_REST := 0.42
+const SUSP_STIFF := 24.0
+const SUSP_DIFF := 9.8 / (4.0 * SUSP_STIFF)
+const MOUNT_Y := WHEEL_REST + WHEEL_RADIUS - SUSP_DIFF
+const FRONT_Z := -3.35
+const REAR_Z := 3.25
+const HALF_TRACK := 1.12
+const MASS := 10500.0
+const MAX_ENGINE_FORCE := 9000.0
+const MAX_BRAKE := 320.0
+const HANDBRAKE := 520.0
+const MAX_SPEED := 26.0
+const MAX_REVERSE := 6.5
+const STEER_LOW := 0.52
+const STEER_HIGH := 0.11
+const STEER_RATE := 2.0
+const GROUND_Y := 0.07
+
+var road_index: RefCounted = null
 var input_throttle := 0.0
 var input_steer := 0.0
-var speed := 0.0
+var handbrake_input := false
+var gear := "D"
+var indicator := 0
+var horn_on := false
 
-const MAX_SPEED := 26.0
-const MAX_REVERSE := 7.0
-const ACCEL := 5.0
-const BRAKE := 11.0
-const ROLLING := 2.0
-const STEER_RATE := 0.95
+var speed_kmh := 0.0
+var current_surface := "asphalt"
+var wheels: Array = []
+var model: Node3D
+var road_name := ""
+
+var _steering := 0.0
+var _blink := 0.0
+var _horn_player: AudioStreamPlayer
 
 
 func _ready() -> void:
-	_build_placeholder()
+	collision_layer = 2
+	collision_mask = 1
+	mass = MASS
+	center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
+	center_of_mass = Vector3(0.0, 0.80, 0.20)
+	can_sleep = false
+	continuous_cd = true
+	linear_damp = 0.0
+	angular_damp = 0.9
+
+	var shape := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(2.42, 2.55, 10.4)
+	shape.shape = box
+	shape.position = Vector3(0.0, 1.95, 0.0)
+	add_child(shape)
+
+	var defs := [
+		{"x": -HALF_TRACK, "z": FRONT_Z, "steer": true},
+		{"x": HALF_TRACK, "z": FRONT_Z, "steer": true},
+		{"x": -HALF_TRACK, "z": REAR_Z, "steer": false},
+		{"x": HALF_TRACK, "z": REAR_Z, "steer": false},
+	]
+	for d in defs:
+		var w := VehicleWheel3D.new()
+		w.position = Vector3(float(d["x"]), MOUNT_Y, float(d["z"]))
+		w.use_as_steering = bool(d["steer"])
+		w.use_as_traction = not bool(d["steer"])
+		w.wheel_radius = WHEEL_RADIUS
+		w.wheel_rest_length = WHEEL_REST
+		w.suspension_travel = 0.22
+		w.suspension_stiffness = SUSP_STIFF
+		w.suspension_max_force = 90000.0
+		w.damping_compression = 2.0
+		w.damping_relaxation = 2.6
+		w.wheel_friction_slip = 1.65
+		w.wheel_roll_influence = 0.25
+		add_child(w)
+		wheels.append(w)
+
+	var model_script := preload("res://scripts/bus_model.gd")
+	model = model_script.new()
+	model.name = "Model"
+	add_child(model)
+	model.build(wheels)
+
+	_horn_player = AudioStreamPlayer.new()
+	_horn_player.name = "Horn"
+	_horn_player.stream = _make_horn_stream()
+	_horn_player.volume_db = -9.0
+	add_child(_horn_player)
 
 
+## Teleports the bus to a world position (y is ground height) and heading.
 func place(pos: Vector3, heading: float) -> void:
-	global_position = Vector3(pos.x, 0.0, pos.z)
-	rotation.y = heading
-	speed = 0.0
+	global_transform = Transform3D(Basis(Vector3.UP, heading), Vector3(pos.x, GROUND_Y + 0.55, pos.z))
+	linear_velocity = Vector3.ZERO
+	angular_velocity = Vector3.ZERO
+	_steering = 0.0
+	steering = 0.0
+	gear = "D"
+	indicator = 0
+	horn_on = false
+	if _horn_player != null:
+		_horn_player.stop()
+
+
+func cycle_gear() -> void:
+	match gear:
+		"D":
+			gear = "N"
+		"N":
+			gear = "R"
+		_:
+			gear = "D"
+
+
+func toggle_indicator(side: int) -> void:
+	if indicator == side:
+		indicator = 0
+	else:
+		indicator = side
+
+
+func set_horn(on: bool) -> void:
+	horn_on = on
+	if _horn_player == null:
+		return
+	if on and not _horn_player.playing:
+		_horn_player.play()
+	elif not on and _horn_player.playing:
+		_horn_player.stop()
+
+
+func is_flipped() -> bool:
+	return global_transform.basis.y.y < 0.2
 
 
 func _physics_process(delta: float) -> void:
-	var throttle := clampf(input_throttle, -1.0, 1.0)
-	if throttle > 0.05:
-		speed = move_toward(speed, MAX_SPEED, ACCEL * throttle * delta)
-	elif throttle < -0.05:
-		if speed > 0.5:
-			speed = move_toward(speed, 0.0, BRAKE * -throttle * delta)
-		else:
-			speed = move_toward(speed, -MAX_REVERSE, ACCEL * 0.7 * -throttle * delta)
+	if wheels.is_empty():
+		return
+	var basis := global_transform.basis
+	var fwd := Vector3(-basis.z.x, 0.0, -basis.z.z)
+	if fwd.length() < 0.01:
+		fwd = Vector3.FORWARD
+	fwd = fwd.normalized()
+	var forward_speed := linear_velocity.dot(fwd)
+	speed_kmh = absf(forward_speed) * 3.6
+
+	var pedal_accel := clampf(input_throttle, 0.0, 1.0)
+	var pedal_brake := clampf(-input_throttle, 0.0, 1.0)
+	var steer_input := clampf(input_steer, -1.0, 1.0)
+
+	# Steering angle gets smaller at high speed (like a real bus).
+	var speed_ratio := clampf(absf(forward_speed) / MAX_SPEED, 0.0, 1.0)
+	var steer_limit := lerpf(STEER_LOW, STEER_HIGH, speed_ratio * speed_ratio)
+	var target_steering := -steer_input * steer_limit
+	_steering = move_toward(_steering, target_steering, STEER_RATE * delta)
+	steering = _steering
+
+	# Gearbox: D = drive, N = neutral, R = reverse.
+	var engine := 0.0
+	var brake := 0.0
+	if gear == "D":
+		if pedal_accel > 0.01:
+			if forward_speed < -0.4:
+				brake = pedal_accel * MAX_BRAKE
+			else:
+				engine = pedal_accel * MAX_ENGINE_FORCE * clampf((MAX_SPEED - forward_speed) / 3.5, 0.0, 1.0)
+		if pedal_brake > 0.01:
+			brake = maxf(brake, pedal_brake * MAX_BRAKE)
+	elif gear == "R":
+		if pedal_accel > 0.01:
+			if forward_speed > 0.4:
+				brake = pedal_accel * MAX_BRAKE
+			else:
+				engine = -pedal_accel * MAX_ENGINE_FORCE * 0.7 * clampf((MAX_REVERSE + forward_speed) / 2.0, 0.0, 1.0)
+		if pedal_brake > 0.01:
+			brake = maxf(brake, pedal_brake * MAX_BRAKE)
 	else:
-		speed = move_toward(speed, 0.0, ROLLING * delta)
+		brake = pedal_brake * MAX_BRAKE
+	# Hold the bus when the pedals are released and it is almost stopped.
+	if pedal_accel < 0.01 and pedal_brake < 0.01 and absf(forward_speed) < 0.6:
+		brake = maxf(brake, 70.0)
+	if handbrake_input:
+		brake = maxf(brake, HANDBRAKE)
 
-	var steer := clampf(input_steer, -1.0, 1.0)
-	if absf(steer) > 0.01 and absf(speed) > 0.25:
-		var grip := clampf(absf(speed) / 9.0, 0.0, 1.0)
-		var high_speed_damp := 0.55 + 0.45 * clampf(1.0 - absf(speed) / MAX_SPEED, 0.0, 1.0)
-		rotation.y -= steer * STEER_RATE * grip * high_speed_damp * delta * signf(speed)
+	# Wheels: front steer, rear drive. Grip follows the real road surface.
+	var contact_surface := "dirt"
+	var any_contact := false
+	for i in wheels.size():
+		var w: VehicleWheel3D = wheels[i]
+		# Godot's raycast vehicle moves forward with a negative engine force.
+		w.engine_force = -engine if w.use_as_traction else 0.0
+		var wb := brake
+		if handbrake_input and i >= 2:
+			wb = maxf(wb, HANDBRAKE)
+		w.brake = wb
+		if w.is_in_contact():
+			any_contact = true
+			var surf := "dirt"
+			if road_index != null:
+				surf = road_index.surface_at(w.global_position)
+			w.wheel_friction_slip = Geo.surface_grip(surf)
+			if i == 0 or (not wheels[0].is_in_contact() and i == 1):
+				contact_surface = surf
+	current_surface = contact_surface
 
-	var forward := -global_transform.basis.z
-	global_position += forward * speed * delta
-	global_position.y = 0.0
+	# Rolling resistance, air drag and a slight off-road drag.
+	if any_contact and absf(forward_speed) > 0.15:
+		var roll := Geo.surface_roll(current_surface)
+		apply_central_force(-fwd * signf(forward_speed) * roll * MASS * 9.8)
+	apply_central_force(-linear_velocity * maxf(absf(forward_speed), 1.0) * 0.4)
 
-
-func _build_placeholder() -> void:
-	_add_box(Vector3(2.5, 1.5, 11.0), Vector3(0, 1.75, 0), Color(0.05, 0.42, 0.22))          # lower body
-	_add_box(Vector3(2.46, 1.1, 10.9), Vector3(0, 2.9, 0), Color(0.06, 0.48, 0.25))           # upper body
-	_add_box(Vector3(2.52, 0.9, 9.0), Vector3(0, 2.75, -0.1), Color(0.05, 0.09, 0.13), 0.2, 0.25)  # side glass band
-	_add_box(Vector3(2.3, 1.0, 0.12), Vector3(0, 2.75, -5.48), Color(0.05, 0.09, 0.13), 0.2, 0.2)   # windshield
-	_add_box(Vector3(2.3, 0.85, 0.12), Vector3(0, 2.8, 5.48), Color(0.05, 0.09, 0.13), 0.2, 0.2)     # rear window
-	_add_box(Vector3(2.52, 0.26, 11.02), Vector3(0, 1.62, 0), Color(0.95, 0.78, 0.12))         # yellow stripe
-	_add_box(Vector3(2.4, 0.22, 10.6), Vector3(0, 3.55, 0), Color(0.82, 0.84, 0.84))          # roof
-	_add_box(Vector3(1.7, 0.3, 2.6), Vector3(0, 3.8, 1.5), Color(0.75, 0.77, 0.78))           # roof AC unit
-	_add_box(Vector3(2.54, 0.3, 0.3), Vector3(0, 0.72, -5.35), Color(0.12, 0.12, 0.13))       # front bumper
-	_add_box(Vector3(2.54, 0.3, 0.3), Vector3(0, 0.72, 5.35), Color(0.12, 0.12, 0.13))        # rear bumper
-	_add_box(Vector3(0.42, 0.22, 0.1), Vector3(-0.85, 1.25, -5.52), Color(1.0, 0.95, 0.7))    # headlight L
-	_add_box(Vector3(0.42, 0.22, 0.1), Vector3(0.85, 1.25, -5.52), Color(1.0, 0.95, 0.7))     # headlight R
-	_add_box(Vector3(0.35, 0.4, 0.1), Vector3(-0.95, 1.3, 5.52), Color(0.85, 0.1, 0.08))      # tail light L
-	_add_box(Vector3(0.35, 0.4, 0.1), Vector3(0.95, 1.3, 5.52), Color(0.85, 0.1, 0.08))       # tail light R
-	for z in [-3.6, 3.2]:
-		for x in [-1.2, 1.2]:
-			_add_wheel(Vector3(x, 0.55, z))
-
-
-func _add_box(size: Vector3, pos: Vector3, color: Color, metallic := 0.0, rough := 0.65) -> MeshInstance3D:
-	var mi := MeshInstance3D.new()
-	var box := BoxMesh.new()
-	box.size = size
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = color
-	mat.metallic = metallic
-	mat.roughness = rough
-	mi.mesh = box
-	mi.material_override = mat
-	mi.position = pos
-	add_child(mi)
-	return mi
+	# Indicator blink.
+	_blink += delta
+	model.set_indicator(indicator, fmod(_blink, 0.8) < 0.4)
 
 
-func _add_wheel(pos: Vector3) -> void:
-	var mi := MeshInstance3D.new()
-	var cyl := CylinderMesh.new()
-	cyl.top_radius = 0.55
-	cyl.bottom_radius = 0.55
-	cyl.height = 0.38
-	cyl.radial_segments = 14
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.06, 0.06, 0.07)
-	mat.roughness = 0.95
-	mi.mesh = cyl
-	mi.material_override = mat
-	mi.position = pos
-	mi.rotation.z = PI * 0.5
-	add_child(mi)
+func _make_horn_stream() -> AudioStreamWAV:
+	# Two-tone bus horn, 0.5 s seamless loop (410 Hz + 516 Hz + 820 Hz).
+	var rate := 22050
+	var dur := 0.5
+	var count := int(rate * dur)
+	var data := PackedByteArray()
+	data.resize(count * 2)
+	for i in count:
+		var t := float(i) / float(rate)
+		var s := 0.55 * sin(TAU * 410.0 * t) + 0.45 * sin(TAU * 516.0 * t) + 0.15 * sin(TAU * 820.0 * t)
+		s = signf(s) * pow(absf(s), 0.6)
+		var v := int(clampf(s * 0.45, -1.0, 1.0) * 32767.0)
+		data[i * 2] = v & 0xFF
+		data[i * 2 + 1] = (v >> 8) & 0xFF
+	var st := AudioStreamWAV.new()
+	st.format = AudioStreamWAV.FORMAT_16_BITS
+	st.mix_rate = rate
+	st.stereo = false
+	st.data = data
+	st.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	st.loop_begin = 0
+	st.loop_end = count
+	return st

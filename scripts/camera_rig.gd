@@ -1,39 +1,49 @@
 extends Camera3D
-## Chase camera that can be dragged around the bus, zoomed, and switched
-## between three views (near chase, far chase, top-down).
+## Camera rig with four views: near chase, far chase, top view and driver
+## (interior) view. Drag the screen to look around; zoom only in chase views.
 
 var target: Node3D
 var orbit_yaw := 0.0
-var pitch := 0.2
-var distance := 10.5
+var pitch := 0.18
+var distance := 11.0
+var head_yaw := 0.0
+var head_pitch := 0.0
+
 var _dragging := false
 var _idle := 0.0
 var _mode := 0
 var _first := true
 
-const MIN_DISTANCE := 5.0
-const MAX_DISTANCE := 44.0
+const MIN_DISTANCE := 4.5
+const MAX_DISTANCE := 46.0
 const MIN_PITCH := 0.04
-const MAX_PITCH := 1.35
+const MAX_PITCH := 1.28
+const DRIVER_MODE := 3
+const DRIVER_EYE := Vector3(0.66, 2.70, -4.08)
 const MODES := [
-	{"distance": 10.5, "pitch": 0.2},
-	{"distance": 20.0, "pitch": 0.36},
-	{"distance": 34.0, "pitch": 1.12},
+	{"name": "Chase", "distance": 11.0, "pitch": 0.18, "fov": 68.0},
+	{"name": "Far chase", "distance": 21.0, "pitch": 0.34, "fov": 66.0},
+	{"name": "Top view", "distance": 36.0, "pitch": 1.22, "fov": 62.0},
+	{"name": "Driver", "distance": 0.0, "pitch": 0.0, "fov": 76.0},
 ]
 
 
 func _ready() -> void:
 	current = true
 	fov = 68.0
-	near = 0.2
+	near = 0.12
 	far = 6000.0
 
 
 func drag(relative: Vector2) -> void:
 	_dragging = true
 	_idle = 0.0
-	orbit_yaw -= relative.x * 0.006
-	pitch = clampf(pitch + relative.y * 0.004, MIN_PITCH, MAX_PITCH)
+	if _mode == DRIVER_MODE:
+		head_yaw = clampf(head_yaw - relative.x * 0.0045, -2.3, 2.3)
+		head_pitch = clampf(head_pitch - relative.y * 0.0030, -0.55, 0.45)
+	else:
+		orbit_yaw -= relative.x * 0.006
+		pitch = clampf(pitch + relative.y * 0.004, MIN_PITCH, MAX_PITCH)
 
 
 func drag_ended() -> void:
@@ -42,21 +52,34 @@ func drag_ended() -> void:
 
 
 func zoom(step: float) -> void:
+	if _mode == DRIVER_MODE:
+		return
 	distance = clampf(distance + step, MIN_DISTANCE, MAX_DISTANCE)
 
 
 func cycle_view() -> void:
 	_mode = (_mode + 1) % MODES.size()
-	distance = float(MODES[_mode]["distance"])
-	pitch = float(MODES[_mode]["pitch"])
-	orbit_yaw = 0.0
+	_apply_mode()
 
 
 func reset_view() -> void:
 	_mode = 0
-	distance = float(MODES[0]["distance"])
-	pitch = float(MODES[0]["pitch"])
+	_apply_mode()
+
+
+func view_name() -> String:
+	return str(MODES[_mode]["name"])
+
+
+func _apply_mode() -> void:
 	orbit_yaw = 0.0
+	head_yaw = 0.0
+	head_pitch = 0.0
+	var mode: Dictionary = MODES[_mode]
+	distance = float(mode["distance"])
+	pitch = float(mode["pitch"])
+	fov = float(mode["fov"])
+	_first = true
 
 
 func snap() -> void:
@@ -67,6 +90,9 @@ func _process(delta: float) -> void:
 	if target == null:
 		return
 	_idle += delta
+	if _mode == DRIVER_MODE:
+		_process_driver(delta)
+		return
 	if not _dragging and _idle > 1.4 and _mode != 2:
 		orbit_yaw = lerp_angle(orbit_yaw, 0.0, clampf(delta * 1.8, 0.0, 1.0))
 	var yaw: float = target.rotation.y + orbit_yaw
@@ -77,6 +103,17 @@ func _process(delta: float) -> void:
 		_first = false
 	else:
 		global_position = global_position.lerp(desired, clampf(delta * 10.0, 0.0, 1.0))
-	var look := target.global_position + Vector3(0.0, 2.3, 0.0)
+	var look := target.global_position + Vector3(0.0, 2.4, 0.0)
 	if global_position.distance_to(look) > 0.1:
 		look_at(look, Vector3.UP)
+
+
+func _process_driver(delta: float) -> void:
+	if not _dragging and _idle > 2.2:
+		head_yaw = lerp_angle(head_yaw, 0.0, clampf(delta * 1.5, 0.0, 1.0))
+		head_pitch = lerpf(head_pitch, 0.0, clampf(delta * 1.5, 0.0, 1.0))
+	var eye: Vector3 = target.global_transform * DRIVER_EYE
+	global_position = eye
+	var yaw: float = target.global_rotation.y + head_yaw
+	var dir := Vector3(-sin(yaw) * cos(head_pitch), sin(head_pitch), -cos(yaw) * cos(head_pitch))
+	look_at(eye + dir, Vector3.UP)
