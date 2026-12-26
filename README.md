@@ -4,7 +4,25 @@ Native Android version of the BD BUS game, made with Godot 4.3, GDScript and the
 GL Compatibility renderer (for phones). This repository shows the real
 OpenStreetMap road map of Bangladesh in 3D and lets you drive a bus on it.
 
-## What is in this version (0.2.0)
+## What is in this version (0.3.0)
+
+- **NPC traffic on the real OSM roads**: cars, buses, rickshaws, CNG
+  auto-rickshaws and motorcycles drive on the real road geometry of the
+  loaded tiles, near the player only (spawn inside a radius, despawn when far).
+  They keep to the left side of the road as in Bangladesh, respect one-way
+  roads, keep a stopping distance from the player bus and from each other,
+  slow for sharp turns and for low-grip road surfaces (same OSM surface tags
+  as the bus), stop behind an obstacle and creep past it with a small sideways
+  move when there is room. They never leave the road.
+- **Buildings from real OSM footprints**: extruded walls with real height
+  (`height`, `building:levels` or building type), full-colour facades and
+  roofs (colour tags or realistic palettes, no flat grey blocks), and doors and
+  windows on the walls of buildings near the player (frames, glass, some lit
+  windows, floor by floor). Only the tile the bus is in is loaded, filtered to
+  a radius around the bus, and cached on the device.
+- **Scenery**: landcover polygons (water, parks, fields, bare ground), trees
+  and tree rows (low-poly trees) and POI name boards from the real OSM
+  landcover and POI files of the loaded tiles.
 
 - **Real bus model** built in code: a BRTC-style Bangladeshi green coach with
   body, dark windows and pillars, yellow/red stripes, cream roof, roof AC unit,
@@ -26,7 +44,8 @@ OpenStreetMap road map of Bangladesh in 3D and lets you drive a bus on it.
   dragging the screen.
 - **Afternoon lighting**: warm sky, low sun with shadows, golden fog, and road
   markings (dashed yellow centre line and white edge lines on paved roads).
-- Real map data: loads `manifest.json` and road tiles from the existing BD-BUS
+- Real map data: loads `manifest.json` (also cached), road tiles and detail
+  data from the existing BD-BUS
   map data (`https://supansarker2007.github.io/BD-BUS/map-data/`), fetches only
   the tiles around the bus, caches each tile in `user://map_cache`, and keeps
   one small fallback tile (`assets/fallback/476_1808.json.gz`) for a first
@@ -34,16 +53,18 @@ OpenStreetMap road map of Bangladesh in 3D and lets you drive a bus on it.
 - App name **BD BUS**, own launcher icon (legacy + adaptive), and APKs signed
   with v1 + v2 + v3 signatures, built by GitHub Actions.
 
-Not in this version yet: traffic, buildings, trees and detailed scenery.
+Not in this version yet: collision between the bus and NPC vehicles or
+buildings (the bus can drive through them), traffic signals, pedestrians and
+navigation for the bus itself.
 
 ## Download the APK (no computer needed)
 
 1. Open the **Releases** page: `https://github.com/supansarker2007/BD-BUS-Godot/releases`.
-2. Open the newest release, for example **BD BUS (Godot) v0.2.0**.
+2. Open the newest release, for example **BD BUS (Godot) v0.3.0**.
 3. Under **Assets**, tap one APK:
-   - `BD-BUS-Godot-0.2.0-release.apk` — recommended for playing (faster,
+   - `BD-BUS-Godot-0.3.0-release.apk` — recommended for playing (faster,
      smaller).
-   - `BD-BUS-Godot-0.2.0-debug.apk` — debug build.
+   - `BD-BUS-Godot-0.3.0-debug.apk` — debug build.
 4. Tap the APK. If Android asks, allow **Install unknown apps** for the browser
    or file manager you used.
 5. If an older BD BUS is already installed and Android says the package
@@ -55,12 +76,12 @@ The same APKs are also kept in the build run's **Artifacts** section as a zip.
 ## Make a new build with a version
 
 1. GitHub → **Actions** → **Build Android APK** → **Run workflow**.
-2. Type a version (for example `0.2.0`) and pick `debug` or `release`.
+2. Type a version (for example `0.3.0`) and pick `debug` or `release`.
 3. Run it. The APK is in the run's **Artifacts** section and in a release
-   tagged `v<version>-<build type>` (for example `v0.2.0-debug`).
+   tagged `v<version>-<build type>` (for example `v0.3.0-debug`).
 
 Every push to `main` builds **both** the release and the debug APK and
-publishes them on the release tagged `v<version>` (for example `v0.2.0`).
+publishes them on the release tagged `v<version>` (for example `v0.3.0`).
 
 ## Controls
 
@@ -104,6 +125,12 @@ checks the package name, app label, icon and launcher activity with `aapt2`.
   offline fallback.
 - `scripts/tile_builder.gd` — builds the 3D road mesh and road markings.
 - `scripts/road_index.gd` — fast lookup of the road surface under each wheel.
+- `scripts/traffic.gd` — NPC traffic (road graph, lanes, stopping distance,
+  simple avoidance, low-poly car/bus/rickshaw/CNG/motorcycle models).
+- `scripts/world_detail.gd` — buildings from real OSM footprints, with height,
+  colours, doors and windows.
+- `scripts/scenery.gd` — landcover polygons, trees and POI name boards from
+  the real OSM landcover and POI data.
 - `scripts/bus.gd` — bus physics (VehicleBody3D), gears, brakes, surfaces,
   horn and indicators.
 - `scripts/bus_model.gd` — BRTC-style coach model, interior and lamps.
