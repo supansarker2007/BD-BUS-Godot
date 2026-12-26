@@ -30,6 +30,8 @@ var impacts_total := 0
 var gear_sounds_total := 0
 var air_sounds_total := 0
 var ambient_events_total := 0
+var board_sounds_total := 0
+var door_sounds_total := 0
 var engine_rpm := IDLE_RPM
 var engine_load := 0.0
 var skid_level := 0.0
@@ -44,6 +46,8 @@ var _amb_fx: AudioStreamPlayer
 var _air: AudioStreamPlayer
 var _gear_fx: AudioStreamPlayer
 var _impact: AudioStreamPlayer
+var _tick: AudioStreamPlayer
+var _chime: AudioStreamPlayer
 var _bell: AudioStreamWAV
 var _cng: AudioStreamWAV
 
@@ -63,6 +67,23 @@ func setup(bus_node) -> void:
 	_prev_pos = bus.global_position
 
 
+## Small boarding tick, one per passenger who gets on the bus.
+func play_board_tick(pitch: float = 1.0) -> void:
+	if _tick == null:
+		return
+	board_sounds_total += 1
+	_tick.pitch_scale = pitch
+	_tick.play()
+
+
+## Two-note door chime when the door opens or closes.
+func play_door_chime() -> void:
+	if _chime == null:
+		return
+	door_sounds_total += 1
+	_chime.play()
+
+
 func _ready() -> void:
 	process_priority = 10
 	_build()
@@ -78,6 +99,8 @@ func _build() -> void:
 	_air = _player("AirBrake", _make_air_brake(), -10.0)
 	_gear_fx = _player("GearChange", _make_gear_change(), -13.0)
 	_impact = _player("Impact", _make_impact(), -6.0)
+	_tick = _player("BoardTick", _make_board_tick(), -11.0)
+	_chime = _player("DoorChime", _make_door_chime(), -13.0)
 	_bell = _make_bell()
 	_cng = _make_cng()
 	_eng.play()
@@ -393,6 +416,39 @@ func _make_impact() -> AudioStreamWAV:
 		var env_n := (1.0 - exp(-t * 400.0)) * exp(-t * 13.0)
 		var ring := 0.25 * sin(TAU * 318.0 * t) * exp(-t * 22.0)
 		out[i] = clampf(boom * env_b * 0.8 + lp2 * env_n * 1.6 + ring, -1.0, 1.0) * 0.9
+	return _wav(out, false)
+
+
+func _make_board_tick() -> AudioStreamWAV:
+	# Short bright tick for one passenger stepping aboard.
+	var dur := 0.09
+	var count := int(dur * RATE)
+	var out := PackedFloat32Array()
+	out.resize(count)
+	for i in count:
+		var t := float(i) / float(RATE)
+		var env := (1.0 - exp(-t * 500.0)) * exp(-t * 45.0)
+		var s := 0.75 * sin(TAU * 880.0 * t) + 0.30 * sin(TAU * 1320.0 * t)
+		out[i] = s * env * 0.7
+	return _wav(out, false)
+
+
+func _make_door_chime() -> AudioStreamWAV:
+	# Two-note door chime: ding (660 Hz) then dong (880 Hz).
+	var dur := 0.42
+	var count := int(dur * RATE)
+	var out := PackedFloat32Array()
+	out.resize(count)
+	for i in count:
+		var t := float(i) / float(RATE)
+		var s := 0.0
+		if t < 0.19:
+			s = sin(TAU * 660.0 * t) * exp(-t * 12.0)
+		else:
+			var u := t - 0.19
+			s = sin(TAU * 880.0 * u) * exp(-u * 11.0)
+		var env := 1.0 - exp(-t * 700.0)
+		out[i] = s * env * 0.6
 	return _wav(out, false)
 
 
