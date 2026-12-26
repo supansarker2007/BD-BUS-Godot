@@ -11,6 +11,7 @@ signal camera_drag_ended
 signal gear_cycled
 signal indicator_changed(side: int)
 signal horn_changed(on: bool)
+signal time_cycled
 
 var steer_output := 0.0
 var throttle_output := 0.0
@@ -38,6 +39,8 @@ var _gap := 14.0
 var _indicator := 0
 var _dash_time := 0.0
 var _last_horn := false
+var _time_label: Label
+var _time_name := "Afternoon"
 
 
 func _ready() -> void:
@@ -59,6 +62,11 @@ func _ready() -> void:
 	_hint_label.text = "Drag screen: look · CAM: view · Gear: D/N/R"
 	_root.add_child(_hint_label)
 
+	_time_label = _make_label(12, Color(1.0, 0.94, 0.78, 0.88), 3)
+	_time_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_time_label.text = _time_name
+	_root.add_child(_time_label)
+
 	_build_dashboard()
 
 	_add_button("left", "◀", Color(0.06, 0.22, 0.38, 0.62), 44)
@@ -73,6 +81,7 @@ func _ready() -> void:
 	_add_button("cam", "CAM", Color(0.16, 0.16, 0.20, 0.66), 20)
 	_add_button("zoom_in", "+", Color(0.16, 0.16, 0.20, 0.62), 26)
 	_add_button("zoom_out", "−", Color(0.16, 0.16, 0.20, 0.66), 26)
+	_add_button("time", "TIME", Color(0.06, 0.20, 0.28, 0.66), 18)
 	_gear_button_label = null
 	for b in _buttons:
 		if b["id"] == "gear":
@@ -95,6 +104,12 @@ func _make_label(font_size: int, color: Color, outline: int) -> Label:
 
 func set_status(text: String) -> void:
 	_status_label.text = text
+
+
+func set_time_name(time_name: String) -> void:
+	_time_name = time_name
+	if _time_label != null:
+		_time_label.text = time_name
 
 
 func set_gear(text: String) -> void:
@@ -248,6 +263,7 @@ func _layout() -> void:
 		"cam": Rect2(vp.x - m - s * 1.15, m, s * 1.15, s * 0.48),
 		"zoom_in": Rect2(vp.x - m - s * 0.5, m + s * 0.48 + g, s * 0.5, s * 0.48),
 		"zoom_out": Rect2(vp.x - m - s * 0.5, m + s * 0.96 + g * 2.0, s * 0.5, s * 0.48),
+		"time": Rect2(vp.x - m - s * 2.35, m, s * 1.15, s * 0.48),
 	}
 	for b in _buttons:
 		var r: Rect2 = rects[b["id"]]
@@ -258,6 +274,8 @@ func _layout() -> void:
 	_status_label.size = Vector2(vp.x * 0.58, 28)
 	_hint_label.position = Vector2(m, m + 28)
 	_hint_label.size = Vector2(vp.x * 0.6, 20)
+	_time_label.position = Vector2(vp.x - m - s * 2.35, m + s * 0.48 + 3.0)
+	_time_label.size = Vector2(s * 1.15, 18.0)
 	# Dashboard panel: bottom centre, between the steering and pedal buttons.
 	var dw := clampf(s * 2.35, 200.0, 420.0)
 	var dh := clampf(s * 0.72, 84.0, 150.0)
@@ -334,6 +352,10 @@ func _input(event: InputEvent) -> void:
 						_set_button_pressed(hit, false)
 					"ind_right":
 						indicator_changed.emit(1)
+						_touches.erase(idx)
+						_set_button_pressed(hit, false)
+					"time":
+						time_cycled.emit()
 						_touches.erase(idx)
 						_set_button_pressed(hit, false)
 					_:
