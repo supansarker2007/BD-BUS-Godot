@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version name for this APK (for example 0.1.0)"
+        description: "Version name for this APK (for example 0.2.0)"
         required: false
-        default: "0.1.0"
+        default: "0.2.0"
       build_type:
         description: "Build type"
         type: choice
@@ -32,7 +32,10 @@ jobs:
       GODOT_RELEASE: 4.3-stable
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
-      KEYSTORE_DIR: ${{ github.workspace }}/.ci-keystore
+      BUILD_TOOLS: /usr/local/lib/android/sdk/build-tools/34.0.0
+      KEYSTORE_PATH: ${{ github.workspace }}/android/bdbus.keystore
+      KEYSTORE_USER: bdbus
+      KEYSTORE_PASS: bdbus2026
     steps:
       - name: Check out project
         uses: actions/checkout@v4
@@ -73,16 +76,12 @@ jobs:
           rm -rf godot.zip templates.tpz templates
           "$HOME/godot/godot" --version
 
-      - name: Configure Godot path and debug keystore
+      - name: Configure Godot path and signing keystore
         run: |
           set -euo pipefail
           echo "GODOT_BIN=$HOME/godot/godot" >> "$GITHUB_ENV"
           chmod +x "$HOME/godot/godot"
-          mkdir -p "$KEYSTORE_DIR"
-          keytool -genkeypair -v -keystore "$KEYSTORE_DIR/debug.keystore" \
-            -storepass android -alias androiddebugkey -keypass android \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
+          test -f "$KEYSTORE_PATH"
           # Headless Godot reads the Android SDK and JDK paths from editor settings.
           mkdir -p "$HOME/.config/godot"
           cat > "$HOME/.config/godot/editor_settings-4.3.tres" <<EOF
@@ -91,18 +90,17 @@ jobs:
           [resource]
           export/android/java_sdk_path = "${JAVA_HOME}"
           export/android/android_sdk_path = "${ANDROID_HOME}"
-          export/android/debug_keystore = "${KEYSTORE_DIR}/debug.keystore"
-          export/android/debug_keystore_user = "androiddebugkey"
-          export/android/debug_keystore_pass = "android"
+          export/android/debug_keystore = "${KEYSTORE_PATH}"
+          export/android/debug_keystore_user = "${KEYSTORE_USER}"
+          export/android/debug_keystore_pass = "${KEYSTORE_PASS}"
           EOF
-          cat "$HOME/.config/godot/editor_settings-4.3.tres"
           {
-            echo "GODOT_ANDROID_KEYSTORE_DEBUG_PATH=$KEYSTORE_DIR/debug.keystore"
-            echo "GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey"
-            echo "GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android"
-            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PATH=$KEYSTORE_DIR/debug.keystore"
-            echo "GODOT_ANDROID_KEYSTORE_RELEASE_USER=androiddebugkey"
-            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=android"
+            echo "GODOT_ANDROID_KEYSTORE_DEBUG_PATH=$KEYSTORE_PATH"
+            echo "GODOT_ANDROID_KEYSTORE_DEBUG_USER=$KEYSTORE_USER"
+            echo "GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=$KEYSTORE_PASS"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PATH=$KEYSTORE_PATH"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_USER=$KEYSTORE_USER"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=$KEYSTORE_PASS"
           } >> "$GITHUB_ENV"
 
       - name: Import project
@@ -112,7 +110,7 @@ jobs:
 
       - name: Apply version and export APK
         env:
-          INPUT_VERSION: ${{ github.event.inputs.version || '0.1.0' }}
+          INPUT_VERSION: ${{ github.event.inputs.version || '0.2.0' }}
           INPUT_BUILD_TYPE: ${{ github.event.inputs.build_type || 'debug' }}
         run: |
           set -euo pipefail
@@ -126,41 +124,90 @@ jobs:
           text = re.sub(r'version/name="[^"]*"', f'version/name="{version}"', text)
           open("export_presets.cfg", "w", encoding="utf-8").write(text)
           PY
-          mkdir -p build
-          if [ "$BUILD_TYPE" = "release" ]; then
-            "$GODOT_BIN" --headless --path . --export-release "Android" "build/BD-BUS-Godot-${VERSION}-release.apk"
+          # A push to main builds BOTH debug and release APKs for the release.
+          # A manual run builds only the chosen build type.
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            BUILD_TYPES="$BUILD_TYPE"
+            TAG="v${VERSION}-${BUILD_TYPE}"
+            RELEASE_NAME="BD BUS (Godot) v${VERSION} ${BUILD_TYPE}"
+            ARTIFACT_NAME="BD-BUS-Godot-${VERSION}-${BUILD_TYPE}"
+            if [ "$BUILD_TYPE" = "debug" ]; then
+              PRERELEASE="true"
+            else
+              PRERELEASE="false"
+            fi
           else
-            "$GODOT_BIN" --headless --path . --export-debug "Android" "build/BD-BUS-Godot-${VERSION}-debug.apk"
+            BUILD_TYPES="debug release"
+            TAG="v${VERSION}"
+            RELEASE_NAME="BD BUS (Godot) v${VERSION}"
+            ARTIFACT_NAME="BD-BUS-Godot-${VERSION}"
+            PRERELEASE="false"
           fi
-          ls -la build
-          test -n "$(ls -A build/*.apk 2>/dev/null)"
+          mkdir -p build
+          for bt in $BUILD_TYPES; do
+            out="build/BD-BUS-Godot-${VERSION}-${bt}.apk"
+            if [ "$bt" = "release" ]; then
+              "$GODOT_BIN" --headless --path . --export-release "Android" "$out"
+            else
+              "$GODOT_BIN" --headless --path . --export-debug "Android" "$out"
+            fi
+            test -f "$out"
+            # Re-align and re-sign with v1 + v2 + v3 signatures for all phones.
+            "$BUILD_TOOLS/zipalign" -f -p 4 "$out" "build/aligned.apk"
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks "$KEYSTORE_PATH" --ks-key-alias "$KEYSTORE_USER" \
+              --ks-pass "pass:${KEYSTORE_PASS}" --key-pass "pass:${KEYSTORE_PASS}" \
+              --min-sdk-version 21 \
+              --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+              --out "build/signed.apk" "build/aligned.apk"
+            mv "build/signed.apk" "$out"
+            rm -f "build/aligned.apk"
+            # Verify the signatures and the Android manifest of the APK.
+            "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$out"
+            "$BUILD_TOOLS/aapt2" dump badging "$out" > "build/badging-${bt}.txt"
+            grep -q "^package: name='com.supansarker.bdbusgodot'" "build/badging-${bt}.txt"
+            grep -q "^application-label:'BD BUS'" "build/badging-${bt}.txt"
+            grep -q "^application-icon" "build/badging-${bt}.txt"
+            grep -q "^launchable-activity" "build/badging-${bt}.txt"
+            echo "--- Manifest summary (${bt}) ---"
+            sed -n '1,14p' "build/badging-${bt}.txt"
+            ls -la "$out"
+          done
           {
             echo "VERSION=$VERSION"
-            echo "BUILD_TYPE=$BUILD_TYPE"
-            echo "APK_NAME=BD-BUS-Godot-${VERSION}-${BUILD_TYPE}.apk"
+            echo "BUILD_TYPES=$BUILD_TYPES"
+            echo "TAG=$TAG"
+            echo "RELEASE_NAME=$RELEASE_NAME"
+            echo "ARTIFACT_NAME=$ARTIFACT_NAME"
+            echo "PRERELEASE=$PRERELEASE"
           } >> "$GITHUB_ENV"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: BD-BUS-Godot-${{ env.VERSION }}-${{ env.BUILD_TYPE }}
+          name: ${{ env.ARTIFACT_NAME }}
           path: build/*.apk
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish APK as GitHub Release
+      - name: Publish APKs as GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ env.VERSION }}-${{ env.BUILD_TYPE }}
-          name: BD BUS (Godot) v${{ env.VERSION }} ${{ env.BUILD_TYPE }}
+          tag_name: ${{ env.TAG }}
+          name: ${{ env.RELEASE_NAME }}
           body: |
-            Android APK for BD BUS (Godot 4), version ${{ env.VERSION }} (${{ env.BUILD_TYPE }} build).
+            Android APKs for BD BUS (Godot 4), version ${{ env.VERSION }} (build types: ${{ env.BUILD_TYPES }}).
+
+            Files in this release:
+            - `BD-BUS-Godot-${{ env.VERSION }}-release.apk` (recommended for play, smaller and faster; available on push builds)
+            - `BD-BUS-Godot-${{ env.VERSION }}-debug.apk` (debug build)
 
             Download the APK file below directly on your phone and open it to install.
             If Android asks, allow "Install unknown apps" for your browser or file manager.
+            If an old BD BUS version is already on the phone with a different signature, uninstall it first.
 
             Built from commit ${{ github.sha }}.
-          files: build/${{ env.APK_NAME }}
+          files: build/*.apk
           fail_on_unmatched_files: true
           overwrite_files: true
-          prerelease: ${{ env.BUILD_TYPE == 'debug' }}
+          prerelease: ${{ env.PRERELEASE }}
