@@ -21,7 +21,7 @@ on:
         default: debug
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   android:
@@ -134,11 +134,33 @@ jobs:
           fi
           ls -la build
           test -n "$(ls -A build/*.apk 2>/dev/null)"
+          {
+            echo "VERSION=$VERSION"
+            echo "BUILD_TYPE=$BUILD_TYPE"
+            echo "APK_NAME=BD-BUS-Godot-${VERSION}-${BUILD_TYPE}.apk"
+          } >> "$GITHUB_ENV"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: BD-BUS-Godot-${{ github.event.inputs.version || '0.1.0' }}-${{ github.event.inputs.build_type || 'debug' }}
+          name: BD-BUS-Godot-${{ env.VERSION }}-${{ env.BUILD_TYPE }}
           path: build/*.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish APK as GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION }}-${{ env.BUILD_TYPE }}
+          name: BD BUS (Godot) v${{ env.VERSION }} ${{ env.BUILD_TYPE }}
+          body: |
+            Android APK for BD BUS (Godot 4), version ${{ env.VERSION }} (${{ env.BUILD_TYPE }} build).
+
+            Download the APK file below directly on your phone and open it to install.
+            If Android asks, allow "Install unknown apps" for your browser or file manager.
+
+            Built from commit ${{ github.sha }}.
+          files: build/${{ env.APK_NAME }}
+          fail_on_unmatched_files: true
+          overwrite_files: true
+          prerelease: ${{ env.BUILD_TYPE == 'debug' }}

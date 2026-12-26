@@ -22,27 +22,30 @@ Bangladesh in 3D.
   chase camera that can be dragged around the bus, zoomed, and switched between
   three views.
 - GitHub Actions workflow (`.github/workflows/android-build.yml`) that exports a
-  debug or release APK and uploads it as a build artifact.
+  debug or release APK, uploads it as a build artifact, and publishes it as a
+  GitHub Release asset.
 
 Not in this milestone yet: realistic bus models, tyre physics, traffic, buildings,
 trees and scenery. Those come in later steps.
 
 ## Download the APK (no computer needed)
 
-1. Open the repository on GitHub: `https://github.com/supansarker2007/BD-BUS-Godot`.
-2. Open the **Actions** tab and tap the newest green **Build Android APK** run.
-3. On the run page, scroll to **Artifacts** and download
-   `BD-BUS-Godot-0.1.0-debug` (a zip file).
-4. Extract the zip with any file manager. Inside is `BD-BUS-Godot-0.1.0-debug.apk`.
-5. Tap the APK. If Android asks, allow **Install unknown apps** for the file
-   manager or browser you used.
-6. Open **BD BUS**. Keep internet on for the first launch while tiles download.
+1. Open the **Releases** page: `https://github.com/supansarker2007/BD-BUS-Godot/releases`.
+2. Open the newest release, for example **BD BUS (Godot) v0.1.0 debug**.
+3. Under **Assets**, tap `BD-BUS-Godot-0.1.0-debug.apk`. The APK file downloads
+   directly. No zip and no GitHub login needed.
+4. Tap the APK. If Android asks, allow **Install unknown apps** for the browser
+   or file manager you used.
+5. Open **BD BUS**. Keep internet on for the first launch while tiles download.
+
+The same APK is also kept in the build run's **Artifacts** section as a zip file.
 
 ## Make a new build with a version
 
 1. GitHub → **Actions** → **Build Android APK** → **Run workflow**.
 2. Type a version (for example `0.2.0`) and pick `debug` or `release`.
-3. Run it. The APK is in the run's **Artifacts** section.
+3. Run it. The APK is in the run's **Artifacts** section, and it is also added to
+   a new release tagged `v<version>-<build type>` (for example `v0.2.0-debug`).
 
 Every push to `main` also builds a debug APK automatically (`0.1.0`).
 
