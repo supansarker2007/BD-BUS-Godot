@@ -2,8 +2,9 @@ extends Node3D
 ## Buildings around the player from the real BD-BUS OSM map data:
 ## footprints extruded to their real height, with full-colour facades and
 ## roofs, and doors and windows on the walls of buildings near the player.
-## Building parts are only fetched for the tile the player is in, filtered by
-## a radius around the player, and cached on the device.
+## Buildings within 170 m also get one coarse box collision shape so the bus
+## cannot drive through them. Building parts are only fetched for the tile the
+## player is in, filtered by a radius around the player, and cached on the device.
 
 const BASE_URL := "https://supansarker2007.github.io/BD-BUS/map-data/"
 const CACHE_DIR := "user://map_cache"
@@ -15,7 +16,10 @@ const MAX_LABELS := 18
 const MAX_TREES := 260
 const MAX_FEATURES := 1600
 const REBUILD_MOVE := 105.0
-const BUILDING_REBUILD_MOVE := 150.0
+const BUILDING_REBUILD_MOVE := 140.0
+const COLLISION_RADIUS := 170.0
+const COLLISION_MAX := 220
+const COLLISION_MAX_HEIGHT := 30.0
 const MAX_ACTIVE := 2
 
 const FACADE_COLORS := [
@@ -58,6 +62,8 @@ var _b_node: Node3D = null
 var _b_mesh_center := Vector3(INF, 0.0, INF)
 var _b_built_count := 0
 var _b_windows := 0
+var _b_collider: StaticBody3D = null
+var _b_shapes := 0
 
 var _m_solid: StandardMaterial3D
 var _m_open: StandardMaterial3D
@@ -168,6 +174,9 @@ func _start_buildings(tile_key: String, player_pos: Vector3) -> void:
 		if _b_node != null:
 			_b_node.queue_free()
 			_b_node = null
+		if _b_collider != null:
+			_b_collider.queue_free()
+			_b_collider = null
 		return
 	_b_pending = parts
 	for part in parts:
@@ -351,9 +360,19 @@ func _build_buildings(center_pos: Vector3) -> void:
 	if _b_node != null:
 		_b_node.queue_free()
 		_b_node = null
+	if _b_collider != null:
+		_b_collider.queue_free()
+		_b_collider = null
 	_b_mesh_center = center_pos
 	_b_built_count = 0
 	_b_windows = 0
+	_b_shapes = 0
+	# One static body with one coarse box shape per nearby building (bus blocks on it).
+	_b_collider = StaticBody3D.new()
+	_b_collider.name = "BuildingColliders"
+	_b_collider.collision_layer = 1
+	_b_collider.collision_mask = 0
+	add_child(_b_collider)
 	var sv := PackedVector3Array()
 	var sn := PackedVector3Array()
 	var sc := PackedColorArray()
@@ -407,6 +426,9 @@ func _build_buildings(center_pos: Vector3) -> void:
 		if dist > BUILDING_RADIUS:
 			continue
 		var near := dist <= BUILDING_NEAR
+		if dist <= COLLISION_RADIUS and _b_shapes < COLLISION_MAX:
+			_b_shapes += 1
+			_add_building_collider(pts, count, height)
 		var bottom_col := Color(facade.r * 0.76, facade.g * 0.76, facade.b * 0.76)
 		var top_col := Color(minf(1.0, facade.r * 1.04), minf(1.0, facade.g * 1.04), minf(1.0, facade.b * 1.04))
 		var roof_col := Color(roof.r, roof.g, roof.b)
@@ -505,6 +527,71 @@ func _build_buildings(center_pos: Vector3) -> void:
 	add_child(_b_node)
 	_add_mesh(_b_node, "Walls", sv, sn, sc, _m_solid)
 	_add_mesh(_b_node, "Openings", ov, on, oc, _m_open)
+
+
+## Coarse oriented box around a footprint: tests each wall direction and keeps
+## the smallest enclosing rectangle. Cheap: one BoxShape3D per building.
+func _add_building_collider(pts: Array, count: int, height: float) -> void:
+	if _b_collider == null:
+		return
+	var best_area := INF
+	var best_ux := 1.0
+	var best_uz := 0.0
+	var best_cx := 0.0
+	var best_cz := 0.0
+	var best_w := 0.0
+	var best_d := 0.0
+	for k in count:
+		var a: Vector3 = pts[k]
+		var b: Vector3 = pts[(k + 1) % count]
+		var ex := b.x - a.x
+		var ez := b.z - a.z
+		var el := sqrt(ex * ex + ez * ez)
+		if el < 0.5:
+			continue
+		var ux := ex / el
+		var uz := ez / el
+		var vx := -uz
+		var vz := ux
+		var min_u := INF
+		var max_u := -INF
+		var min_v := INF
+		var max_v := -INF
+		for m in count:
+			var p: Vector3 = pts[m]
+			var rx := p.x - a.x
+			var rz := p.z - a.z
+			var pu := rx * ux + rz * uz
+			var pv := rx * vx + rz * vz
+			if pu < min_u:
+				min_u = pu
+			if pu > max_u:
+				max_u = pu
+			if pv < min_v:
+				min_v = pv
+			if pv > max_v:
+				max_v = pv
+		var area := (max_u - min_u) * (max_v - min_v)
+		if area < best_area:
+			best_area = area
+			best_ux = ux
+			best_uz = uz
+			var cu := (min_u + max_u) * 0.5
+			var cv := (min_v + max_v) * 0.5
+			best_cx = a.x + ux * cu + vx * cv
+			best_cz = a.z + uz * cu + vz * cv
+			best_w = max_u - min_u
+			best_d = max_v - min_v
+	if best_area == INF:
+		return
+	var box_h := clampf(height, 2.6, COLLISION_MAX_HEIGHT)
+	var cs := CollisionShape3D.new()
+	var bs := BoxShape3D.new()
+	bs.size = Vector3(best_w + 0.12, box_h, best_d + 0.12)
+	cs.shape = bs
+	cs.position = Vector3(best_cx, box_h * 0.5, best_cz)
+	cs.rotation.y = atan2(-best_uz, best_ux)
+	_b_collider.add_child(cs)
 
 
 func _add_mesh(parent: Node3D, mesh_name: String, v: PackedVector3Array, n: PackedVector3Array, c: PackedColorArray, mat: Material) -> MeshInstance3D:
