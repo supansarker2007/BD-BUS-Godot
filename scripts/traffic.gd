@@ -4,7 +4,8 @@ extends Node3D
 ## real road geometry of the loaded tiles, keep left (Bangladesh), follow
 ## one-way roads, keep stopping distance from the player bus and each other,
 ## and spawn/despawn in a radius around the player. Vehicles are kinematic
-## (no physics bodies) to keep the game light on phones.
+## (no physics bodies of their own) to keep the game light on phones, but each
+## one carries a box collider so the player bus hits it with its physics.
 
 const MAX_NPC := 10
 const SPAWN_MIN := 45.0
@@ -16,6 +17,12 @@ const SPAWN_CELL := 64.0
 const STOP_DECEL := 3.0
 const PLAYER_GAP := 7.0
 const VEHICLE_GAP := 6.0
+# Player bus box (scripts/bus.gd) and NPC impact handling.
+const BUS_HALF_LEN := 5.25
+const BUS_HALF_W := 1.25
+const WRECK_TIME := 2.6
+const KIND_HALF_LEN := {"car": 2.25, "bus": 4.95, "cng": 1.35, "rickshaw": 1.45, "motorcycle": 0.95}
+const KIND_HALF_W := {"car": 1.0, "bus": 1.3, "cng": 0.8, "rickshaw": 0.78, "motorcycle": 0.5}
 
 const ROAD_KINDS := {
 	"motorway": true, "trunk": true, "primary": true, "secondary": true, "tertiary": true,
@@ -37,6 +44,7 @@ var _templates: Dictionary = {}
 var _palettes: Dictionary = {}
 var _spawn_timer := 0.5
 var _rng := RandomNumberGenerator.new()
+var wrecks_total := 0
 
 var _m_glass: StandardMaterial3D
 var _m_tyre: StandardMaterial3D
@@ -210,8 +218,10 @@ func _remove_adj(node_key: String, edge_id: int) -> void:
 
 # ------------------------------------------------------------------- vehicles
 
-func update(delta: float, player_pos: Vector3, _player_vel: Vector3) -> void:
+func update(delta: float, player_pos: Vector3, player_vel: Vector3) -> void:
 	var dt := minf(delta, 0.1)
+	for v in _vehicles:
+		_check_bus_hit(v, player_pos, player_vel)
 	for v in _vehicles:
 		_move_vehicle(v, dt, player_pos)
 	for v in _vehicles.duplicate():
@@ -299,7 +309,8 @@ func _spawn_one(player_pos: Vector3) -> void:
 			var v := {
 				"kind": kind, "node": node, "edge": eid, "dir": dir, "t": t,
 				"speed": 0.0, "lane": lane, "avoid": 0.0, "x": pos.x, "z": pos.y,
-				"yaw": 0.0, "surface": str(e["surface"]), "first": true,
+				"yaw": 0.0, "surface": str(e["surface"]), "wreck": 0.0,
+				"push_x": 0.0, "push_z": 0.0, "spin": 0.0,
 			}
 			_vehicles.append(v)
 			_place_vehicle(v, e, dir, t, 0.0, true)
@@ -355,6 +366,9 @@ func _place_vehicle(v: Dictionary, e: Dictionary, dir: int, _t: float, delta: fl
 func _move_vehicle(v: Dictionary, delta: float, player_pos: Vector3) -> void:
 	var e = _edges[int(v["edge"])]
 	if str(e["tile"]) == "":
+		return
+	if float(v["wreck"]) > 0.0:
+		_update_wreck(v, delta)
 		return
 	var dir: int = int(v["dir"])
 	var x: float = float(v["x"])
@@ -433,6 +447,91 @@ func _move_vehicle(v: Dictionary, delta: float, player_pos: Vector3) -> void:
 			return
 
 	_place_vehicle(v, _edges[int(v["edge"])], int(v["dir"]), float(v["t"]), delta, false)
+
+
+# ------------------------------------------------------- bus collision / wreck
+
+## Checks the player bus box against this NPC box. On a real impact the NPC
+## stops and enters a short wreck / pull-over state (pushed away, then removed).
+func _check_bus_hit(v: Dictionary, player_pos: Vector3, player_vel: Vector3) -> void:
+	if float(v["wreck"]) > 0.0 or v.has("dead"):
+		return
+	var kind: String = str(v["kind"])
+	var half_l: float = float(KIND_HALF_LEN.get(kind, 2.0))
+	var half_w: float = float(KIND_HALF_W.get(kind, 1.0))
+	var yaw: float = float(v["yaw"])
+	var fx := -sin(yaw)
+	var fz := -cos(yaw)
+	var rx := cos(yaw)
+	var rz := -sin(yaw)
+	var px: float = player_pos.x - float(v["x"])
+	var pz: float = player_pos.z - float(v["z"])
+	var along := px * fx + pz * fz
+	var side := px * rx + pz * rz
+	if absf(along) > BUS_HALF_LEN + half_l + 0.35 or absf(side) > BUS_HALF_W + half_w + 0.25:
+		return
+	var npc_speed: float = float(v["speed"])
+	var bus_speed := Vector2(player_vel.x, player_vel.z).length()
+	if bus_speed < 1.2 and npc_speed < 1.2:
+		return
+	_start_wreck(v, player_pos, player_vel)
+
+
+func _start_wreck(v: Dictionary, player_pos: Vector3, player_vel: Vector3) -> void:
+	var dx: float = float(v["x"]) - player_pos.x
+	var dz: float = float(v["z"]) - player_pos.z
+	var d := sqrt(dx * dx + dz * dz)
+	if d < 0.05:
+		dx = player_vel.x
+		dz = player_vel.z
+		d = sqrt(dx * dx + dz * dz)
+	if d < 0.05:
+		dx = 1.0
+		dz = 0.0
+		d = 1.0
+	dx /= d
+	dz /= d
+	var bs := Vector2(player_vel.x, player_vel.z).length()
+	var push := minf(2.0 + bs * 0.55, 6.0)
+	var px := dx * push
+	var pz := dz * push
+	if bs > 0.05:
+		px += (player_vel.x / bs) * bs * 0.35
+		pz += (player_vel.z / bs) * bs * 0.35
+	var pm := sqrt(px * px + pz * pz)
+	if pm > 7.5:
+		px = px / pm * 7.5
+		pz = pz / pm * 7.5
+	v["push_x"] = px
+	v["push_z"] = pz
+	v["spin"] = 0.55 if _rng.randf() < 0.5 else -0.55
+	v["wreck"] = WRECK_TIME
+	v["speed"] = 0.0
+	v["avoid"] = 0.0
+	wrecks_total += 1
+
+
+func _update_wreck(v: Dictionary, delta: float) -> void:
+	v["wreck"] = float(v["wreck"]) - delta
+	var px: float = float(v["push_x"])
+	var pz: float = float(v["push_z"])
+	var spin: float = float(v["spin"])
+	var decay := exp(-2.2 * delta)
+	v["push_x"] = px * decay
+	v["push_z"] = pz * decay
+	v["spin"] = spin * decay
+	var x: float = float(v["x"]) + px * delta
+	var z: float = float(v["z"]) + pz * delta
+	var yaw: float = float(v["yaw"]) + spin * delta
+	v["x"] = x
+	v["z"] = z
+	v["yaw"] = yaw
+	v["speed"] = 0.0
+	var node: Node3D = v["node"]
+	node.position = Vector3(x, ROAD_Y, z)
+	node.rotation.y = yaw
+	if float(v["wreck"]) <= 0.0:
+		v["dead"] = true
 
 
 func _best_turn_dot(node_key: String, cur_edge: int, cur_dir: int, cur_dx: float, cur_dz: float) -> float:
@@ -559,6 +658,22 @@ func _wheel(parent: Node3D, pos: Vector3, radius: float, width: float) -> void:
 	parent.add_child(mi)
 
 
+## Solid box collider for the bus physics (layer 1, no mask: the bus hits it).
+func _collider(parent: Node3D, width: float, height: float, length: float) -> void:
+	var body := AnimatableBody3D.new()
+	body.name = "HitBody"
+	body.collision_layer = 1
+	body.collision_mask = 0
+	body.sync_to_physics = false
+	var cs := CollisionShape3D.new()
+	var bs := BoxShape3D.new()
+	bs.size = Vector3(width, height, length)
+	cs.shape = bs
+	cs.position = Vector3(0.0, height * 0.5, 0.0)
+	body.add_child(cs)
+	parent.add_child(body)
+
+
 func _build_template(kind: String) -> Node3D:
 	var root := Node3D.new()
 	root.name = "Tpl"
@@ -595,6 +710,7 @@ func _build_car(root: Node3D) -> void:
 		_part(root, Vector3(0.36, 0.16, 0.08), Vector3(x, 0.68, -2.06), _m_light)
 		_part(root, Vector3(0.36, 0.14, 0.08), Vector3(x, 0.72, 2.06), _m_tail)
 	_part(root, Vector3(0.40, 0.14, 0.06), Vector3(0, 0.50, -2.08), _m_cream)
+	_collider(root, 1.8, 1.45, 4.2)
 
 
 func _build_bus(root: Node3D) -> void:
@@ -620,6 +736,7 @@ func _build_bus(root: Node3D) -> void:
 		_part(root, Vector3(0.40, 0.20, 0.08), Vector3(x, 0.95, -4.74), _m_light)
 		_part(root, Vector3(0.36, 0.22, 0.08), Vector3(x, 1.05, 4.74), _m_tail)
 	_part(root, Vector3(2.36, 0.26, 0.2), Vector3(0, 0.52, -4.70), _m_dark)
+	_collider(root, 2.45, 3.1, 9.6)
 
 
 func _build_cng(root: Node3D) -> void:
@@ -644,6 +761,7 @@ func _build_cng(root: Node3D) -> void:
 	_part(root, Vector3(0.26, 0.14, 0.08), Vector3(0, 0.78, -1.17), _m_light)
 	_part(root, Vector3(0.20, 0.12, 0.08), Vector3(0, 0.78, 1.17), _m_tail)
 	_part(root, Vector3(0.50, 0.30, 0.06), Vector3(0, 1.05, -1.17), _m_cream)
+	_collider(root, 1.4, 1.95, 2.4)
 
 
 func _build_rickshaw(root: Node3D) -> void:
@@ -669,6 +787,7 @@ func _build_rickshaw(root: Node3D) -> void:
 	for x in [-0.60, 0.60]:
 		_wheel(root, Vector3(x, 0.58, 0.55), 0.58, 0.07)
 	_part(root, Vector3(0.22, 0.12, 0.08), Vector3(0, 0.92, -1.42), _m_light)
+	_collider(root, 1.4, 2.05, 2.6)
 
 
 func _build_motorcycle(root: Node3D) -> void:
@@ -691,3 +810,4 @@ func _build_motorcycle(root: Node3D) -> void:
 	_part(root, Vector3(0.24, 0.24, 0.24), Vector3(0, 1.66, 0.08), _m_dark)
 	_wheel(root, Vector3(0, 0.30, -0.66), 0.30, 0.10)
 	_wheel(root, Vector3(0, 0.30, 0.66), 0.30, 0.12)
+	_collider(root, 0.9, 1.65, 1.9)
