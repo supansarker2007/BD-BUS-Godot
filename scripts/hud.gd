@@ -226,7 +226,7 @@ func _input(event: InputEvent) -> void:
 					_:
 						_refresh_outputs()
 			elif event.position.x > get_viewport().get_visible_rect().size.x * 0.30:
-			_touches[idx] = "cam_drag"
+				_touches[idx] = "cam_drag"
 		else:
 			if _touches.has(idx):
 				var owner_id: String = _touches[idx]
