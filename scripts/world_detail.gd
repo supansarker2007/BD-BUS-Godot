@@ -1,96 +1,6 @@
-extends Node3D
-## Buildings around the player from the real BD-BUS OSM map data:
-## footprints extruded to their real height, with full-colour facades and
-## roofs, and doors and windows on the walls of buildings near the player.
-## Buildings within 170 m also get one coarse box collision shape so the bus
-## cannot drive through them. Building parts are only fetched for the tile the
-## player is in, filtered by a radius around the player, and cached on the device.
-
-const BASE_URL := "https://supansarker2007.github.io/BD-BUS/map-data/"
-const CACHE_DIR := "user://map_cache"
-const BUILDING_RADIUS := 380.0
-const BUILDING_NEAR := 215.0
-const SCENERY_RADIUS := 330.0
-const LABEL_RADIUS := 140.0
-const MAX_LABELS := 18
-const MAX_TREES := 260
-const MAX_FEATURES := 1600
-const REBUILD_MOVE := 105.0
-const BUILDING_REBUILD_MOVE := 140.0
-const COLLISION_RADIUS := 170.0
-const COLLISION_MAX := 220
-const COLLISION_MAX_HEIGHT := 30.0
-const MAX_ACTIVE := 2
-
-const FACADE_COLORS := [
-	Color(0.90, 0.85, 0.72), Color(0.92, 0.80, 0.56), Color(0.86, 0.63, 0.54),
-	Color(0.62, 0.33, 0.26), Color(0.74, 0.47, 0.33), Color(0.63, 0.74, 0.82),
-	Color(0.67, 0.78, 0.64), Color(0.92, 0.92, 0.88), Color(0.72, 0.72, 0.69),
-	Color(0.83, 0.75, 0.60), Color(0.47, 0.66, 0.63), Color(0.80, 0.70, 0.52),
-]
-const ROOF_COLORS := [
-	Color(0.58, 0.58, 0.56), Color(0.66, 0.68, 0.70), Color(0.62, 0.31, 0.24),
-	Color(0.30, 0.48, 0.36), Color(0.26, 0.42, 0.60), Color(0.85, 0.82, 0.72),
-	Color(0.34, 0.34, 0.36), Color(0.70, 0.52, 0.40),
-]
-const TREE_GREENS := [
-	Color(0.20, 0.42, 0.18), Color(0.26, 0.48, 0.20), Color(0.16, 0.36, 0.16),
-	Color(0.32, 0.50, 0.22), Color(0.22, 0.45, 0.24),
-]
-const LAND_COLORS := {
-	"water": Color(0.16, 0.42, 0.66),
-	"forest": Color(0.20, 0.38, 0.20),
-	"grass": Color(0.36, 0.54, 0.27),
-	"sand": Color(0.76, 0.68, 0.48),
-	"built": Color(0.48, 0.46, 0.42),
-}
-
-var tile_manager: Node = null
-
-var _queue: Array = []
-var _active := 0
-var _tiles_loaded: Array = []
-var _parts_by_tile: Dictionary = {}
-var _manifest_seen := false
-
-# Buildings (current player tile only).
-var _b_tile := ""
-var _b_center := Vector3.ZERO
-var _b_features: Array = []
-var _b_pending := 0
-var _b_node: Node3D = null
-var _b_mesh_center := Vector3(INF, 0.0, INF)
-var _b_built_count := 0
-var _b_windows := 0
-var _b_collider: StaticBody3D = null
-var _b_shapes := 0
-
-var _m_solid: StandardMaterial3D
-var _m_open: StandardMaterial3D
-
-
-func _ready() -> void:
-	_m_solid = StandardMaterial3D.new()
-	_m_solid.vertex_color_use_as_albedo = true
-	_m_solid.roughness = 0.88
-	_m_solid.metallic = 0.0
-	_m_solid.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_m_open = StandardMaterial3D.new()
-	_m_open.vertex_color_use_as_albedo = true
-	_m_open.roughness = 0.35
-	_m_open.metallic = 0.10
-	_m_open.cull_mode = BaseMaterial3D.CULL_DISABLED
-
-
-func on_manifest(manifest: Dictionary) -> void:
-	_manifest_seen = true
-	var parts = manifest.get("buildingParts", {})
-	if parts is Dictionary:
-		_parts_by_tile = parts
-
-
-func on_tiles_changed(keys: Array) -> void:
-	_tiles_loaded = keys.duplicate()
+extends "res://scripts/world_detail_base.gd"
+## Building builder: fetches the real OSM building parts and builds walls,
+## glass, lit windows and colliders around the bus.
 
 
 func update(_delta: float, player_pos: Vector3, tile_key: String) -> void:
@@ -102,65 +12,6 @@ func update(_delta: float, player_pos: Vector3, tile_key: String) -> void:
 		if moved_b:
 			_build_buildings(player_pos)
 
-
-# ---------------------------------------------------------------- fetch queue
-
-func _enqueue(url: String, cache_path: String, cb: Callable) -> void:
-	_queue.append({"url": url, "cache": cache_path, "cb": cb})
-
-
-func _pump() -> void:
-	while _active < MAX_ACTIVE and not _queue.is_empty():
-		var item: Dictionary = _queue.pop_front()
-		var text := ""
-		if FileAccess.file_exists(item["cache"]):
-			text = _gunzip(FileAccess.get_file_as_bytes(item["cache"]))
-		if text != "":
-			var cb: Callable = item["cb"]
-			cb.call(text)
-			continue
-		_active += 1
-		var req := HTTPRequest.new()
-		req.timeout = 25.0
-		req.use_threads = true
-		add_child(req)
-		req.request_completed.connect(_on_http_done.bind(req, item))
-		var err := req.request(item["url"])
-		if err != OK:
-			_active = maxi(0, _active - 1)
-			req.queue_free()
-			var cb2: Callable = item["cb"]
-			cb2.call("")
-
-
-func _on_http_done(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray, req: HTTPRequest, item: Dictionary) -> void:
-	req.queue_free()
-	_active = maxi(0, _active - 1)
-	var text := ""
-	if result == HTTPRequest.RESULT_SUCCESS and code == 200 and body.size() > 0:
-		text = _gunzip(body)
-		if text != "":
-			var f := FileAccess.open(item["cache"], FileAccess.WRITE)
-			if f != null:
-				f.store_buffer(body)
-				f.close()
-	var cb: Callable = item["cb"]
-	cb.call(text)
-	_pump()
-
-
-func _gunzip(raw: PackedByteArray) -> String:
-	if raw.size() < 2:
-		return ""
-	var out := raw
-	if raw[0] == 0x1f and raw[1] == 0x8b:
-		out = raw.decompress_dynamic(-1, FileAccess.COMPRESSION_GZIP)
-		if out.is_empty():
-			return ""
-	return out.get_string_from_utf8()
-
-
-# ------------------------------------------------------------------ buildings
 
 func _start_buildings(tile_key: String, player_pos: Vector3) -> void:
 	_b_tile = tile_key
@@ -240,122 +91,6 @@ func _on_building_part(text: String, tile_key: String, _part: int) -> void:
 		_build_buildings(_b_center)
 
 
-func _building_height(tags: Dictionary) -> float:
-	var h := Geo.parse_meters(tags.get("height", null))
-	if not is_nan(h):
-		return clampf(h, 2.6, 60.0)
-	var lv := Geo.parse_meters(tags.get("building:levels", null))
-	if not is_nan(lv):
-		return clampf(lv * 3.1, 2.6, 60.0)
-	var b := str(tags.get("building", "")).strip_edges().to_lower()
-	var a := str(tags.get("amenity", "")).strip_edges().to_lower()
-	if b in ["house", "detached", "semidetached_house", "bungalow", "shed", "hut", "garage", "garages", "roof", "kiosk"]:
-		return 5.2
-	if b in ["industrial", "warehouse", "factory", "hangar"]:
-		return 8.0
-	if a in ["school", "college", "university"] or b in ["school", "college", "university"]:
-		return 11.0
-	if a in ["hospital", "clinic"] or b == "hospital":
-		return 16.0
-	if a == "place_of_worship":
-		return 8.0
-	if b in ["apartments", "residential"]:
-		return 11.0
-	if b in ["commercial", "retail", "supermarket", "mall"] or tags.has("shop"):
-		return 5.4
-	return 6.4
-
-
-func _stable_hash(text: String) -> int:
-	return absi(hash(text))
-
-
-func _facade_color(tags: Dictionary, seed_text: String) -> Color:
-	var b := str(tags.get("building", "")).strip_edges().to_lower()
-	var a := str(tags.get("amenity", "")).strip_edges().to_lower()
-	var h := _stable_hash(seed_text + "|f")
-	var pool: Array = FACADE_COLORS
-	if b in ["industrial", "warehouse", "factory", "hangar"]:
-		pool = [Color(0.62, 0.64, 0.66), Color(0.70, 0.72, 0.70), Color(0.56, 0.60, 0.64), Color(0.74, 0.70, 0.62), Color(0.50, 0.56, 0.60)]
-	elif a in ["school", "college", "university"] or b in ["school", "college", "university"]:
-		pool = [Color(0.88, 0.78, 0.58), Color(0.82, 0.72, 0.62), Color(0.86, 0.84, 0.72), Color(0.80, 0.66, 0.52)]
-	elif a in ["hospital", "clinic"] or b == "hospital":
-		pool = [Color(0.90, 0.90, 0.88), Color(0.84, 0.86, 0.84), Color(0.92, 0.86, 0.82)]
-	elif a == "place_of_worship":
-		pool = [Color(0.88, 0.88, 0.84), Color(0.80, 0.86, 0.82), Color(0.92, 0.90, 0.84)]
-	elif b in ["house", "detached", "semidetached_house", "bungalow", "hut", "shed"]:
-		pool = [Color(0.90, 0.85, 0.72), Color(0.92, 0.80, 0.56), Color(0.86, 0.63, 0.54), Color(0.74, 0.47, 0.33), Color(0.67, 0.78, 0.64), Color(0.63, 0.74, 0.82), Color(0.88, 0.86, 0.80), Color(0.47, 0.66, 0.63)]
-	return pool[h % pool.size()]
-
-
-func _roof_color(tags: Dictionary, seed_text: String) -> Color:
-	var h := _stable_hash(seed_text + "|r")
-	return ROOF_COLORS[h % ROOF_COLORS.size()]
-
-
-func _tag_color(value) -> Color:
-	if value == null:
-		return Color(0, 0, 0, 0)
-	var s := str(value).strip_edges().to_lower()
-	if s.begins_with("#") and (s.length() == 7 or s.length() == 4):
-		var c := Color.html(s)
-		if c.a > 0.0:
-			return c
-	match s:
-		"white":
-			return Color(0.92, 0.92, 0.88)
-		"cream", "beige":
-			return Color(0.90, 0.85, 0.72)
-		"yellow":
-			return Color(0.92, 0.80, 0.40)
-		"red":
-			return Color(0.62, 0.20, 0.16)
-		"brown":
-			return Color(0.50, 0.36, 0.26)
-		"green":
-			return Color(0.40, 0.58, 0.40)
-		"blue":
-			return Color(0.46, 0.60, 0.76)
-		"grey", "gray":
-			return Color(0.68, 0.68, 0.66)
-		"pink":
-			return Color(0.86, 0.63, 0.60)
-		"orange":
-			return Color(0.85, 0.52, 0.24)
-	return Color(0, 0, 0, 0)
-
-
-func _quad(v: PackedVector3Array, n: PackedVector3Array, c: PackedColorArray, p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, normal: Vector3, col: Color) -> void:
-	v.append(p0)
-	v.append(p1)
-	v.append(p2)
-	v.append(p0)
-	v.append(p2)
-	v.append(p3)
-	for k in 6:
-		n.append(normal)
-		c.append(col)
-
-
-func _opening(v: PackedVector3Array, n: PackedVector3Array, c: PackedColorArray, a: Vector3, b: Vector3, normal: Vector3, center_t: float, y_center: float, w: float, h: float, offset: float, col: Color) -> void:
-	var dx := b.x - a.x
-	var dz := b.z - a.z
-	var length := sqrt(dx * dx + dz * dz)
-	if length < 0.01:
-		return
-	var tx := dx / length
-	var tz := dz / length
-	var cx := a.x + dx * center_t + normal.x * offset
-	var cz := a.z + dz * center_t + normal.z * offset
-	var hw := w * 0.5
-	var hh := h * 0.5
-	var p0 := Vector3(cx - tx * hw, y_center - hh, cz - tz * hw)
-	var p1 := Vector3(cx - tx * hw, y_center + hh, cz - tz * hw)
-	var p2 := Vector3(cx + tx * hw, y_center + hh, cz + tz * hw)
-	var p3 := Vector3(cx + tx * hw, y_center - hh, cz + tz * hw)
-	_quad(v, n, c, p0, p1, p2, p3, normal, col)
-
-
 func _build_buildings(center_pos: Vector3) -> void:
 	if _b_node != null:
 		_b_node.queue_free()
@@ -366,6 +101,7 @@ func _build_buildings(center_pos: Vector3) -> void:
 	_b_mesh_center = center_pos
 	_b_built_count = 0
 	_b_windows = 0
+	_b_lit = 0
 	_b_shapes = 0
 	# One static body with one coarse box shape per nearby building (bus blocks on it).
 	_b_collider = StaticBody3D.new()
@@ -379,6 +115,14 @@ func _build_buildings(center_pos: Vector3) -> void:
 	var ov := PackedVector3Array()
 	var on := PackedVector3Array()
 	var oc := PackedColorArray()
+	var gv := PackedVector3Array()
+	var gn := PackedVector3Array()
+	var gc := PackedColorArray()
+	var guv := PackedVector2Array()
+	var lv := PackedVector3Array()
+	var ln := PackedVector3Array()
+	var lc := PackedColorArray()
+	var luv := PackedVector2Array()
 	var up := Vector3.UP
 	for f in _b_features:
 		var t: Dictionary = f["t"] if f["t"] is Dictionary else {}
@@ -488,14 +232,15 @@ func _build_buildings(center_pos: Vector3) -> void:
 						var ct := (float(col_i) + 0.5) / float(cols)
 						if k == door_wall and absf(ct - 0.5) * wl < 0.95:
 							continue
-						var hsh := _stable_hash(seed_text + "|w%d_%d_%d" % [floor_i, col_i, k]) % 100
-						var glass := Color(0.20, 0.28, 0.36)
-						if hsh < 16:
-							glass = Color(0.98, 0.86, 0.55)
-						elif hsh < 40:
-							glass = Color(0.26, 0.36, 0.44)
+						var hsh := _stable_hash(seed_text + "|w%d_%d_%d" % [floor_i, col_i, k])
 						_opening(ov, on, oc, a, b, normal, ct, sill + 0.65, 1.08, 1.40, 0.055, frame_w)
-						_opening(ov, on, oc, a, b, normal, ct, sill + 0.65, 0.92, 1.24, 0.085, glass)
+						if hsh % 100 < 24:
+							# Lit window: warm light, brighter at night.
+							var warm := 0.90 + float((hsh / 11) % 12) * 0.01
+							_opening_uv(lv, ln, lc, luv, a, b, normal, ct, sill + 0.65, 0.92, 1.24, 0.085, Color(1.0 * warm, 0.86 * warm, 0.58 * warm))
+							_b_lit += 1
+						else:
+							_opening_uv(gv, gn, gc, guv, a, b, normal, ct, sill + 0.65, 0.92, 1.24, 0.085, _glass_color(hsh))
 						_b_windows += 1
 		# Roof cap.
 		var poly := PackedVector2Array()
@@ -527,87 +272,5 @@ func _build_buildings(center_pos: Vector3) -> void:
 	add_child(_b_node)
 	_add_mesh(_b_node, "Walls", sv, sn, sc, _m_solid)
 	_add_mesh(_b_node, "Openings", ov, on, oc, _m_open)
-
-
-## Coarse oriented box around a footprint: tests each wall direction and keeps
-## the smallest enclosing rectangle. Cheap: one BoxShape3D per building.
-func _add_building_collider(pts: Array, count: int, height: float) -> void:
-	if _b_collider == null:
-		return
-	var best_area := INF
-	var best_ux := 1.0
-	var best_uz := 0.0
-	var best_cx := 0.0
-	var best_cz := 0.0
-	var best_w := 0.0
-	var best_d := 0.0
-	for k in count:
-		var a: Vector3 = pts[k]
-		var b: Vector3 = pts[(k + 1) % count]
-		var ex := b.x - a.x
-		var ez := b.z - a.z
-		var el := sqrt(ex * ex + ez * ez)
-		if el < 0.5:
-			continue
-		var ux := ex / el
-		var uz := ez / el
-		var vx := -uz
-		var vz := ux
-		var min_u := INF
-		var max_u := -INF
-		var min_v := INF
-		var max_v := -INF
-		for m in count:
-			var p: Vector3 = pts[m]
-			var rx := p.x - a.x
-			var rz := p.z - a.z
-			var pu := rx * ux + rz * uz
-			var pv := rx * vx + rz * vz
-			if pu < min_u:
-				min_u = pu
-			if pu > max_u:
-				max_u = pu
-			if pv < min_v:
-				min_v = pv
-			if pv > max_v:
-				max_v = pv
-		var area := (max_u - min_u) * (max_v - min_v)
-		if area < best_area:
-			best_area = area
-			best_ux = ux
-			best_uz = uz
-			var cu := (min_u + max_u) * 0.5
-			var cv := (min_v + max_v) * 0.5
-			best_cx = a.x + ux * cu + vx * cv
-			best_cz = a.z + uz * cu + vz * cv
-			best_w = max_u - min_u
-			best_d = max_v - min_v
-	if best_area == INF:
-		return
-	var box_h := clampf(height, 2.6, COLLISION_MAX_HEIGHT)
-	var cs := CollisionShape3D.new()
-	var bs := BoxShape3D.new()
-	bs.size = Vector3(best_w + 0.12, box_h, best_d + 0.12)
-	cs.shape = bs
-	cs.position = Vector3(best_cx, box_h * 0.5, best_cz)
-	cs.rotation.y = atan2(-best_uz, best_ux)
-	_b_collider.add_child(cs)
-
-
-func _add_mesh(parent: Node3D, mesh_name: String, v: PackedVector3Array, n: PackedVector3Array, c: PackedColorArray, mat: Material) -> MeshInstance3D:
-	if v.is_empty():
-		return null
-	var arrays := []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = v
-	arrays[Mesh.ARRAY_NORMAL] = n
-	arrays[Mesh.ARRAY_COLOR] = c
-	var am := ArrayMesh.new()
-	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	var mi := MeshInstance3D.new()
-	mi.name = mesh_name
-	mi.mesh = am
-	mi.material_override = mat
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-	parent.add_child(mi)
-	return mi
+	_add_mesh_uv(_b_node, "Glass", gv, gn, gc, guv, _m_glass)
+	_add_mesh_uv(_b_node, "LitWindows", lv, ln, lc, luv, _m_lit)
