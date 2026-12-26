@@ -4,45 +4,76 @@ Native Android version of the BD BUS game, made with Godot 4.3, GDScript and the
 GL Compatibility renderer (for phones). This repository shows the real
 OpenStreetMap road map of Bangladesh in 3D and lets you drive a bus on it.
 
-## What is in this version (0.5.0)
+## New in 0.6.0 (look)
 
-- **Sound, all generated in code** (no audio files in the repository):
-  - diesel engine note that follows speed, gear and throttle: low idle
-    rumble, pitch rises with revs, and a small clunk at each gear change;
-  - the existing two-tone horn, an air brake release hiss when the handbrake
-    is set or released, and a short gear-change clunk;
-  - tyres: light rolling noise, plus a screech on loose surfaces from the
-    same surface table as the bus (gravel, dirt, mud, construction, broken
-    road), under hard braking, with the handbrake at speed, or in a slide;
-  - an impact crash when the bus hits an NPC vehicle or a building, with
-    volume from the impact speed;
-  - a quiet city hum under the engine, with an occasional rickshaw bell or
-    CNG engine.
-- **Drive feel**: smoother steering at speed (the wheel turns fast when slow
-  and gently when fast, and returns to centre a little quicker), gentle body
-  roll in turns and braking dive on the bus body, and a slightly higher
-  centre of mass for a heavy but stable feel.
-- **Dashboard HUD**: a small dark panel at the bottom centre with the speed
-  in km/h, a gear box (D / N / R), small blinking turn arrows that match the
-  indicators, and the road surface name.
+- **Sky, light and time of day**: gradient sky with a sun disc and horizon haze,
+  plus three presets the player can switch with the **TIME** button (or key
+  `T`): warm afternoon, golden evening and night. At night the bus headlights
+  light the road ahead (one cheap spot light, no shadows), street lamps along
+  the main roads glow and throw warm light pools on the road, building windows
+  glow warm, shop signs light up, and NPC tail lights are clearly brighter.
+  Shadows stay cheap (sun shadow only in the two day presets).
+- **Generated road surfaces (no image files)**: small 64x64 generated grain and
+  patch textures per surface (asphalt, concrete, brick, broken, gravel, dirt,
+  mud, construction), so each surface looks different. Kerb stones along paved
+  roads, footpaths where OSM has `sidewalk` or separate footway / path lines,
+  and dark glossy wet-look patches on asphalt and concrete.
+- **Building glass**: a small generated 32x32 pane texture with pane brightness
+  changes, a mullion cross and a reflection streak; cool glass colour variation
+  from window to window; warm lit windows that glow brighter after dark.
+- **Scenery**: nine landcover colour types (water, forest, park, grass,
+  farmland, orchard, wetland, sand, built) with a small variation per polygon,
+  eight tree green variants with per-tree size changes, and small roadside
+  shops (walls, tin roof, awning, dark doorway, glowing signboard) at shop-like
+  OSM POIs near the bus. Roadside street lamps and signboards stand only along
+  main roads near the bus and are rebuilt / removed as the bus moves away.
+- Scripts are split into base + builder files to keep each file small:
+  `tile_builder_base.gd`, `scenery_base.gd`, `world_detail_base.gd`.
 
-- **Solid world: collisions**: the bus collides with NPC vehicles (the NPC
-  stops, is pushed away and is removed after a short wreck state), with
-  buildings (one coarse box per real footprint near the bus), and with tree
-  trunks. Water and landcover stay open.
+## New in 0.5.0 (sound and drive feel)
+
+- **Sound** made in code (no audio files): engine hum that follows speed and
+  gear, tyre roll noise that follows speed and surface, air brake release,
+  gear clunk, impact sound on crash, and a soft city background bed.
+- **Drive feel**: softer speed-sensitive steering, body roll when turning and
+  nose dive under braking from the suspension, weight transfer, and a
+  dashboard panel in the HUD (speed in km/h, gear letter, blinking turn arrows,
+  road surface name and surface grip).
+
+## Earlier features (0.4.0)
+
+- **Solid world: the bus collides with NPC vehicles.** Every NPC vehicle has a
+  box collider. The bus hits it with its normal `VehicleBody3D` physics and
+  stops or slows down on impact (it cannot pass through). On impact the NPC
+  enters a short wreck / pull-over state: it stops, is pushed away from the
+  bus, and is removed after about 2.6 seconds. NPC traffic keeps its normal
+  behaviour otherwise (left side, one-way roads, stopping distance, simple
+  avoidance, spawn / despawn radius).
+- **Solid world: the bus collides with buildings.** Every building near the
+  bus (within 170 m) gets one coarse static box shape around its real
+  footprint (smallest enclosing rectangle, real height). The bus cannot drive
+  through a house and feels the wall through its physics. Shapes are cheap
+  boxes in one static body and are skipped for far buildings. Trees near the
+  bus have a thin trunk collider. Water and landcover have no collider, so the
+  bus can still drive into water as water, not into a wall.
 - **NPC traffic on the real OSM roads**: cars, buses, rickshaws, CNG
   auto-rickshaws and motorcycles drive on the real road geometry of the
   loaded tiles, near the player only (spawn inside a radius, despawn when far).
   They keep to the left side of the road as in Bangladesh, respect one-way
   roads, keep a stopping distance from the player bus and from each other,
-  slow for sharp turns and for low-grip road surfaces, stop behind an obstacle
-  and creep past it with a small sideways move when there is room.
+  slow for sharp turns and for low-grip road surfaces (same OSM surface tags
+  as the bus), stop behind an obstacle and creep past it with a small sideways
+  move when there is room. They never leave the road.
 - **Buildings from real OSM footprints**: extruded walls with real height
   (`height`, `building:levels` or building type), full-colour facades and
-  roofs, and doors and windows on the walls of buildings near the player.
+  roofs (colour tags or realistic palettes, no flat grey blocks), and doors and
+  windows on the walls of buildings near the player (frames, glass, some lit
+  windows, floor by floor). Only the tile the bus is in is loaded, filtered to
+  a radius around the bus, and cached on the device.
 - **Scenery**: landcover polygons (water, parks, fields, bare ground), trees
   and tree rows (low-poly trees) and POI name boards from the real OSM
   landcover and POI files of the loaded tiles.
+
 - **Real bus model** built in code: a BRTC-style Bangladeshi green coach with
   body, dark windows and pillars, yellow/red stripes, cream roof, roof AC unit,
   headlights, tail lights, amber indicators, mirrors, destination board
@@ -72,17 +103,18 @@ OpenStreetMap road map of Bangladesh in 3D and lets you drive a bus on it.
 - App name **BD BUS**, own launcher icon (legacy + adaptive), and APKs signed
   with v1 + v2 + v3 signatures, built by GitHub Actions.
 
-Not in this version yet: collision between NPC vehicles and each other,
-traffic signals, pedestrians, music, and navigation for the bus itself.
+Not in this version yet: collision between NPC vehicles and each other
+(they still stop behind each other with the distance logic), traffic signals,
+pedestrians and navigation for the bus itself.
 
 ## Download the APK (no computer needed)
 
 1. Open the **Releases** page: `https://github.com/supansarker2007/BD-BUS-Godot/releases`.
-2. Open the newest release, for example **BD BUS (Godot) v0.5.0**.
+2. Open the newest release, for example **BD BUS (Godot) v0.6.0**.
 3. Under **Assets**, tap one APK:
-   - `BD-BUS-Godot-0.5.0-release.apk` — recommended for playing (faster,
+   - `BD-BUS-Godot-0.6.0-release.apk` — recommended for playing (faster,
      smaller).
-   - `BD-BUS-Godot-0.5.0-debug.apk` — debug build.
+   - `BD-BUS-Godot-0.6.0-debug.apk` — debug build.
 4. Tap the APK. If Android asks, allow **Install unknown apps** for the browser
    or file manager you used.
 5. If an older BD BUS is already installed and Android says the package
@@ -94,15 +126,12 @@ The same APKs are also kept in the build run's **Artifacts** section as a zip.
 ## Make a new build with a version
 
 1. GitHub → **Actions** → **Build Android APK** → **Run workflow**.
-2. Type a version (for example `0.5.0`) and pick `debug` or `release`.
+2. Type a version (for example `0.6.0`) and pick `debug` or `release`.
 3. Run it. The APK is in the run's **Artifacts** section and in a release
-   tagged `v<version>-<build type>` (for example `v0.5.0-debug`).
+   tagged `v<version>-<build type>` (for example `v0.6.0-debug`).
 
 Every push to `main` builds **both** the release and the debug APK and
-publishes them on the release tagged `v<version>` (for example `v0.5.0`).
-Bump `config/version` in `project.godot`, `version/name` in
-`export_presets.cfg` and the workflow defaults **before** the first code push,
-so no old release gets a new build.
+publishes them on the release tagged `v<version>` (for example `v0.6.0`).
 
 ## Controls
 
@@ -112,12 +141,13 @@ so no old release gets a new build.
 - **L / R** switch the left or right indicator on/off.
 - **HORN** sounds the horn while held.
 - **CAM** changes the camera view (near chase, far chase, top view, driver).
+- **TIME** switches the time of day (Afternoon → Golden evening → Night).
 - **+ / −** zoom the camera in chase views.
 - Drag on the screen to look around the bus (in driver view: look around the
   cabin).
 - On a desktop keyboard: `W A S D` or arrow keys drive, `Space` handbrake,
   `G` gear, `H` horn, `Q` / `E` indicators, `C` camera view, `R` resets the
-  camera.
+  camera, `T` time of day.
 
 ## Signing
 
@@ -139,29 +169,34 @@ checks the package name, app label, icon and launcher activity with `aapt2`.
 ## Project layout
 
 - `main.tscn` — main scene (root node runs `scripts/main.gd`).
-- `scripts/main.gd` — afternoon sky, sun, ground, tile streaming, surface index.
+- `scripts/main.gd` — sky and time-of-day presets, sun, ground, bus headlights,
+  tile streaming, surface index.
 - `scripts/geo.gd` — lat/lon to world metres, road width, road surface class,
   grip and rolling resistance per surface.
 - `scripts/tile_manager.gd` — manifest, tile download from GitHub Pages, cache,
   offline fallback.
-- `scripts/tile_builder.gd` — builds the 3D road mesh and road markings.
+- `scripts/tile_builder.gd` — builds the 3D road mesh, kerbs, footpaths, wet
+  patches and road markings; `scripts/tile_builder_base.gd` holds the generated
+  surface textures and road geometry helpers.
 - `scripts/road_index.gd` — fast lookup of the road surface under each wheel.
 - `scripts/traffic.gd` — NPC traffic (road graph, lanes, stopping distance,
   simple avoidance, low-poly car/bus/rickshaw/CNG/motorcycle models, box
   colliders and the wreck state on impact with the bus).
 - `scripts/world_detail.gd` — buildings from real OSM footprints, with height,
-  colours, doors and windows, and coarse box collision for nearby buildings.
-- `scripts/scenery.gd` — landcover polygons, trees and POI name boards from
-  the real OSM landcover and POI data, with thin trunk collision for nearby
-  trees.
+  colours, doors and windows, and coarse box collision for nearby buildings;
+  `scripts/world_detail_base.gd` holds the generated glass texture and helpers.
+- `scripts/scenery.gd` — landcover polygons, trees, small shops and POI name
+  boards from the real OSM landcover and POI data, with thin trunk collision
+  for nearby trees; `scripts/scenery_base.gd` holds the colours, tree, shop and
+  fetch helpers.
+- `scripts/street_detail.gd` — street lamps with light pools and signboards
+  along main roads near the bus.
+- `scripts/sound.gd` — procedural engine, tyre, brake, impact and city sounds.
 - `scripts/bus.gd` — bus physics (VehicleBody3D), gears, brakes, surfaces,
-  steering rate, body roll and braking dive, horn and indicators.
-- `scripts/sound.gd` — procedural sound made in code: diesel engine, tyre roll
-  and screech, air brake, gear change, impact and the city bed.
+  horn and indicators.
 - `scripts/bus_model.gd` — BRTC-style coach model, interior and lamps.
 - `scripts/camera_rig.gd` — chase, far, top and driver cameras with drag/zoom.
-- `scripts/hud.gd` — touch buttons, status line and the dashboard (speed,
-  gear, turn arrows, surface).
+- `scripts/hud.gd` — touch buttons and status/speed text.
 - `icons/` — launcher icon and adaptive icon images.
 - `android/bdbus.keystore` — signing keystore for debug and release APKs.
 - `export_presets.cfg` — Android export preset (arm64-v8a, GL Compatibility).
