@@ -1,16 +1,19 @@
 extends Node3D
-## BD BUS — native Android milestone 1.
-## Real OpenStreetMap roads of Bangladesh, loaded per tile from BD-BUS map-data.
+## BD BUS — native Android game on the real OpenStreetMap road map of Bangladesh.
+## Loads road tiles on demand from the BD-BUS map-data folder, builds the 3D
+## roads and markings, and drives a real bus with raycast wheel physics.
 
 const START_LAT := 23.818502
 const START_LON := 90.414495
 const TILE_RADIUS := 1
 const STREAM_INTERVAL := 0.35
+const GROUND_Y := 0.07
 
 var tile_manager: Node
-var bus: Node3D
+var bus: VehicleBody3D
 var cam: Camera3D
 var hud: CanvasLayer
+var road_index: RefCounted
 
 var _manifest_ok := false
 var _start_key := ""
@@ -20,16 +23,23 @@ var _loaded: Dictionary = {}
 var _loading: Dictionary = {}
 var _road_total := 0
 var _stream_timer := 0.0
+var _hud_timer := 0.0
 var _start_road_name := ""
+var _safe_pos := Vector3.ZERO
+var _safe_heading := 0.0
+var _safe_timer := 0.0
 
 
 func _ready() -> void:
 	_build_environment()
 	_build_ground()
 
+	road_index = preload("res://scripts/road_index.gd").new()
+
 	bus = preload("res://scripts/bus.gd").new()
 	bus.name = "Bus"
 	add_child(bus)
+	bus.road_index = road_index
 	bus.place(Geo.geo_to_world(START_LAT, START_LON), 0.0)
 
 	cam = preload("res://scripts/camera_rig.gd").new()
@@ -44,6 +54,10 @@ func _ready() -> void:
 	hud.zoom_requested.connect(_on_zoom)
 	hud.camera_dragged.connect(func(rel): cam.drag(rel))
 	hud.camera_drag_ended.connect(cam.drag_ended)
+	hud.gear_cycled.connect(_on_gear_cycled)
+	hud.indicator_changed.connect(_on_indicator_changed)
+	hud.horn_changed.connect(_on_horn_changed)
+	_on_gear_cycled()
 
 	tile_manager = preload("res://scripts/tile_manager.gd").new()
 	tile_manager.name = "TileManager"
@@ -90,6 +104,7 @@ func _update_streaming(force: bool) -> void:
 		var rec: Dictionary = _loaded[key]
 		if absi(rec["iy"] - iy) > TILE_RADIUS + 1 or absi(rec["ix"] - ix) > TILE_RADIUS + 1:
 			_road_total -= int(rec["roads"])
+			road_index.remove_tile(key)
 			rec["node"].queue_free()
 			_loaded.erase(key)
 	_refresh_status()
@@ -104,12 +119,15 @@ func _on_tile_ready(key: String, features: Array) -> void:
 	var node: Node3D = built["node"]
 	node.name = "Tile_" + key
 	add_child(node)
+	road_index.add_tile(key, features)
 	_loaded[key] = {"node": node, "roads": int(built["roads"]), "segments": int(built["segments"]), "iy": info["iy"], "ix": info["ix"]}
 	_road_total += int(built["roads"])
 	if key == _start_key and not _placed:
 		var start := _find_start_on_roads(features)
 		if not start.is_empty():
 			bus.place(start["pos"], start["heading"])
+			_safe_pos = start["pos"]
+			_safe_heading = start["heading"]
 			_start_road_name = str(start["name"])
 			_placed = true
 			cam.snap()
@@ -199,6 +217,25 @@ func _process(delta: float) -> void:
 		steer += 1.0
 	bus.input_throttle = clampf(throttle, -1.0, 1.0)
 	bus.input_steer = clampf(steer, -1.0, 1.0)
+	bus.handbrake_input = hud.handbrake_output or Input.is_key_pressed(KEY_SPACE)
+	bus.set_horn(hud.horn_output or Input.is_key_pressed(KEY_H))
+
+	# Keep a safe spot to put the bus back on its wheels if it rolls over.
+	_safe_timer += delta
+	if _safe_timer > 1.0 and _placed:
+		_safe_timer = 0.0
+		if not bus.is_flipped() and bus.global_position.y > GROUND_Y - 1.0 and bus.global_position.y < GROUND_Y + 3.0:
+			_safe_pos = bus.global_position
+			_safe_heading = bus.rotation.y
+		if bus.is_flipped() or bus.global_position.y < GROUND_Y - 8.0:
+			bus.place(_safe_pos, _safe_heading)
+			cam.snap()
+
+	_hud_timer += delta
+	if _hud_timer >= 0.12:
+		_hud_timer = 0.0
+		hud.set_speed(bus.speed_kmh, bus.gear, Geo.surface_name(bus.current_surface))
+
 	_stream_timer += delta
 	if _stream_timer >= STREAM_INTERVAL:
 		_stream_timer = 0.0
@@ -212,6 +249,12 @@ func _unhandled_input(event: InputEvent) -> void:
 				_on_cycle_camera()
 			KEY_R:
 				_on_reset_camera()
+			KEY_G:
+				_on_gear_cycled()
+			KEY_Q:
+				_on_indicator_changed(-1)
+			KEY_E:
+				_on_indicator_changed(1)
 
 
 func _on_cycle_camera() -> void:
@@ -226,29 +269,48 @@ func _on_zoom(step: float) -> void:
 	cam.zoom(step)
 
 
+func _on_gear_cycled() -> void:
+	if bus != null:
+		bus.cycle_gear()
+		hud.set_gear(bus.gear)
+
+
+func _on_indicator_changed(side: int) -> void:
+	if bus == null:
+		return
+	bus.toggle_indicator(side)
+	hud.set_indicator(bus.indicator)
+
+
+func _on_horn_changed(on: bool) -> void:
+	if bus != null:
+		bus.set_horn(on)
+
+
 func _build_environment() -> void:
 	var env := Environment.new()
 	env.background_mode = Environment.BG_SKY
 	var sky := Sky.new()
 	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.20, 0.42, 0.80)
-	sky_mat.sky_horizon_color = Color(0.74, 0.83, 0.91)
-	sky_mat.sky_curve = 0.12
-	sky_mat.ground_bottom_color = Color(0.20, 0.27, 0.16)
-	sky_mat.ground_horizon_color = Color(0.74, 0.83, 0.91)
-	sky_mat.sun_angle_max = 14.0
+	# Warm afternoon sky: blue above, golden near the horizon.
+	sky_mat.sky_top_color = Color(0.22, 0.44, 0.78)
+	sky_mat.sky_horizon_color = Color(0.94, 0.80, 0.62)
+	sky_mat.sky_curve = 0.11
+	sky_mat.ground_bottom_color = Color(0.24, 0.27, 0.19)
+	sky_mat.ground_horizon_color = Color(0.94, 0.80, 0.62)
+	sky_mat.sun_angle_max = 12.0
 	sky_mat.sun_curve = 0.08
 	sky.sky_material = sky_mat
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.62, 0.70, 0.80)
-	env.ambient_light_energy = 0.85
+	env.ambient_light_color = Color(0.66, 0.67, 0.76)
+	env.ambient_light_energy = 0.80
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.72, 0.81, 0.90)
-	env.fog_density = 0.00022
-	env.fog_sky_affect = 0.25
+	env.fog_light_color = Color(0.91, 0.80, 0.66)
+	env.fog_density = 0.00030
+	env.fog_sky_affect = 0.28
 	var we := WorldEnvironment.new()
 	we.name = "WorldEnvironment"
 	we.environment = env
@@ -256,11 +318,12 @@ func _build_environment() -> void:
 
 	var sun := DirectionalLight3D.new()
 	sun.name = "Sun"
-	sun.rotation_degrees = Vector3(-52.0, -32.0, 0.0)
-	sun.light_energy = 1.25
-	sun.light_color = Color(1.0, 0.96, 0.88)
+	sun.rotation_degrees = Vector3(-27.0, -58.0, 0.0)
+	sun.light_energy = 1.45
+	sun.light_color = Color(1.0, 0.86, 0.68)
 	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 180.0
+	sun.directional_shadow_max_distance = 190.0
+	sun.shadow_bias = 0.04
 	add_child(sun)
 
 
@@ -278,3 +341,16 @@ func _build_ground() -> void:
 	mi.position = Vector3(0.0, -0.03, 0.0)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
+
+	# Physics floor for the bus wheels (just above the road mesh base).
+	var body := StaticBody3D.new()
+	body.name = "GroundBody"
+	body.collision_layer = 1
+	body.collision_mask = 0
+	var cs := CollisionShape3D.new()
+	var plane_shape := WorldBoundaryShape3D.new()
+	plane_shape.plane = Plane(Vector3.UP, 0.0)
+	cs.shape = plane_shape
+	body.position = Vector3(0.0, GROUND_Y, 0.0)
+	body.add_child(cs)
+	add_child(body)
