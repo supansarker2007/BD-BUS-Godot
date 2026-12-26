@@ -17,6 +17,7 @@ var road_index: RefCounted
 var traffic: Node3D
 var world_detail: Node3D
 var scenery: Node3D
+var sound: Node
 
 var _manifest_ok := false
 var _start_key := ""
@@ -74,6 +75,12 @@ func _ready() -> void:
 	hud.indicator_changed.connect(_on_indicator_changed)
 	hud.horn_changed.connect(_on_horn_changed)
 	_on_gear_cycled()
+
+	# Procedural sound: engine, tyres, air brake, gear change, impact, city bed.
+	sound = preload("res://scripts/sound.gd").new()
+	sound.name = "Sound"
+	add_child(sound)
+	sound.setup(bus)
 
 	tile_manager = preload("res://scripts/tile_manager.gd").new()
 	tile_manager.name = "TileManager"

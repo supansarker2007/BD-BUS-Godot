@@ -19,8 +19,16 @@ const HANDBRAKE := 520.0
 const MAX_SPEED := 26.0
 const MAX_REVERSE := 6.5
 const STEER_LOW := 0.52
-const STEER_HIGH := 0.11
-const STEER_RATE := 2.0
+const STEER_HIGH := 0.10
+const STEER_RATE := 1.9
+const STEER_RATE_HIGH := 0.75
+const STEER_RETURN_GAIN := 1.35
+# Body lean on the model: weight transfer the player can feel.
+const ROLL_K := 0.016
+const PITCH_K := 0.010
+const MAX_ROLL := 0.075
+const MAX_PITCH := 0.055
+const LEAN_SMOOTH := 5.0
 const GROUND_Y := 0.07
 
 var road_index: RefCounted = null
@@ -40,6 +48,11 @@ var road_name := ""
 var _steering := 0.0
 var _blink := 0.0
 var _horn_player: AudioStreamPlayer
+var _last_vel := Vector3.ZERO
+var _lat_accel := 0.0
+var _long_accel := 0.0
+var _lean_x := 0.0
+var _lean_z := 0.0
 
 
 func _ready() -> void:
@@ -47,7 +60,7 @@ func _ready() -> void:
 	collision_mask = 1
 	mass = MASS
 	center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
-	center_of_mass = Vector3(0.0, 0.80, 0.20)
+	center_of_mass = Vector3(0.0, 0.88, 0.20)
 	can_sleep = false
 	continuous_cd = true
 	linear_damp = 0.0
@@ -103,6 +116,14 @@ func place(pos: Vector3, heading: float) -> void:
 	angular_velocity = Vector3.ZERO
 	_steering = 0.0
 	steering = 0.0
+	_last_vel = Vector3.ZERO
+	_lat_accel = 0.0
+	_long_accel = 0.0
+	_lean_x = 0.0
+	_lean_z = 0.0
+	if model != null:
+		model.rotation.x = 0.0
+		model.rotation.z = 0.0
 	gear = "D"
 	indicator = 0
 	horn_on = false
@@ -160,7 +181,11 @@ func _physics_process(delta: float) -> void:
 	var speed_ratio := clampf(absf(forward_speed) / MAX_SPEED, 0.0, 1.0)
 	var steer_limit := lerpf(STEER_LOW, STEER_HIGH, speed_ratio * speed_ratio)
 	var target_steering := -steer_input * steer_limit
-	_steering = move_toward(_steering, target_steering, STEER_RATE * delta)
+	# Smoother at speed: the wheel turns fast when slow and gently when fast.
+	var steer_rate := lerpf(STEER_RATE, STEER_RATE_HIGH, speed_ratio * speed_ratio)
+	if absf(target_steering) < absf(_steering):
+		steer_rate *= STEER_RETURN_GAIN
+	_steering = move_toward(_steering, target_steering, steer_rate * delta)
 	steering = _steering
 
 	# Gearbox: D = drive, N = neutral, R = reverse.
@@ -216,6 +241,23 @@ func _physics_process(delta: float) -> void:
 		var roll := Geo.surface_roll(current_surface)
 		apply_central_force(-fwd * signf(forward_speed) * roll * MASS * 9.8)
 	apply_central_force(-linear_velocity * maxf(absf(forward_speed), 1.0) * 0.4)
+
+	# Weight transfer: lateral and forward acceleration in the bus frame make
+	# the body lean in turns and dive under braking (on the model, so the
+	# wheels stay on the road and the physics stays stable).
+	var acc := (linear_velocity - _last_vel) / maxf(delta, 0.001)
+	_last_vel = linear_velocity
+	var lv: Vector3 = global_transform.basis.inverse() * Vector3(acc.x, 0.0, acc.z)
+	var local_x := lv.x
+	var local_z := lv.z
+	var k := clampf(LEAN_SMOOTH * delta, 0.0, 1.0)
+	_lat_accel = lerpf(_lat_accel, clampf(local_x, -7.5, 7.5), k)
+	_long_accel = lerpf(_long_accel, clampf(local_z, -7.5, 7.5), k)
+	_lean_z = lerpf(_lean_z, clampf(_lat_accel * ROLL_K, -MAX_ROLL, MAX_ROLL), k)
+	_lean_x = lerpf(_lean_x, clampf(-_long_accel * PITCH_K, -MAX_PITCH, MAX_PITCH), k)
+	if model != null:
+		model.rotation.x = _lean_x
+		model.rotation.z = _lean_z
 
 	# Indicator blink.
 	_blink += delta
