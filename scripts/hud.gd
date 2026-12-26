@@ -1,6 +1,8 @@
 extends CanvasLayer
 ## Touch controls for the bus: steering, pedals, handbrake, gear D/N/R,
 ## indicators, horn, camera and zoom. Drag empty screen space to look around.
+## Also a small bus-dashboard panel: speed in km/h, gear letter, blinking
+## turn arrows and the road surface name.
 
 signal camera_cycled
 signal zoom_requested(step: float)
@@ -21,12 +23,20 @@ var _touches: Dictionary = {}
 var _status_label: Label
 var _attrib_label: Label
 var _hint_label: Label
+var _dash: Panel
 var _speed_label: Label
+var _unit_label: Label
+var _gear_box: Panel
+var _dash_gear_label: Label
+var _surface_label: Label
+var _arrow_left: Label
+var _arrow_right: Label
 var _gear_button_label: Label
 var _size := 120.0
 var _margin := 26.0
 var _gap := 14.0
 var _indicator := 0
+var _dash_time := 0.0
 var _last_horn := false
 
 
@@ -49,10 +59,7 @@ func _ready() -> void:
 	_hint_label.text = "Drag screen: look · CAM: view · Gear: D/N/R"
 	_root.add_child(_hint_label)
 
-	_speed_label = _make_label(26, Color(1.0, 0.95, 0.72, 0.98), 6)
-	_speed_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_speed_label.text = "0 km/h · D · Asphalt"
-	_root.add_child(_speed_label)
+	_build_dashboard()
 
 	_add_button("left", "◀", Color(0.06, 0.22, 0.38, 0.62), 44)
 	_add_button("right", "▶", Color(0.06, 0.22, 0.38, 0.62), 44)
@@ -65,7 +72,7 @@ func _ready() -> void:
 	_add_button("ind_right", "R", Color(0.36, 0.24, 0.04, 0.66), 20)
 	_add_button("cam", "CAM", Color(0.16, 0.16, 0.20, 0.66), 20)
 	_add_button("zoom_in", "+", Color(0.16, 0.16, 0.20, 0.62), 26)
-	_add_button("zoom_out", "−", Color(0.16, 0.16, 0.20, 0.62), 26)
+	_add_button("zoom_out", "−", Color(0.16, 0.16, 0.20, 0.66), 26)
 	_gear_button_label = null
 	for b in _buttons:
 		if b["id"] == "gear":
@@ -93,6 +100,8 @@ func set_status(text: String) -> void:
 func set_gear(text: String) -> void:
 	if _gear_button_label != null:
 		_gear_button_label.text = text
+	if _dash_gear_label != null:
+		_dash_gear_label.text = text
 
 
 func set_indicator(side: int) -> void:
@@ -105,7 +114,89 @@ func set_indicator(side: int) -> void:
 
 
 func set_speed(kmh: float, gear: String, surface: String) -> void:
-	_speed_label.text = "%d km/h · %s · %s" % [int(round(kmh)), gear, surface]
+	if _speed_label != null:
+		_speed_label.text = "%d" % int(round(kmh))
+	if _dash_gear_label != null:
+		_dash_gear_label.text = gear
+	if _surface_label != null:
+		_surface_label.text = surface
+
+
+## Small dashboard: speed number (km/h), gear letter, turn arrows, surface.
+func _build_dashboard() -> void:
+	_dash = Panel.new()
+	_dash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.055, 0.065, 0.085, 0.82)
+	style.set_corner_radius_all(18)
+	style.border_color = Color(0.72, 0.78, 0.86, 0.38)
+	style.set_border_width_all(2)
+	style.shadow_color = Color(0, 0, 0, 0.35)
+	style.shadow_size = 8
+	_dash.add_theme_stylebox_override("panel", style)
+	_root.add_child(_dash)
+
+	_speed_label = _make_label(52, Color(0.98, 0.96, 0.88, 0.98), 5)
+	_speed_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_speed_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_speed_label.text = "0"
+	_dash.add_child(_speed_label)
+
+	_unit_label = _make_label(15, Color(0.74, 0.80, 0.88, 0.92), 3)
+	_unit_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_unit_label.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+	_unit_label.text = "km/h"
+	_dash.add_child(_unit_label)
+
+	_gear_box = Panel.new()
+	_gear_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var gs := StyleBoxFlat.new()
+	gs.bg_color = Color(0.10, 0.12, 0.15, 0.94)
+	gs.set_corner_radius_all(10)
+	gs.border_color = Color(0.96, 0.78, 0.24, 0.80)
+	gs.set_border_width_all(2)
+	_gear_box.add_theme_stylebox_override("panel", gs)
+	_dash.add_child(_gear_box)
+
+	_dash_gear_label = _make_label(34, Color(1.0, 0.83, 0.32, 1.0), 3)
+	_dash_gear_label.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_dash_gear_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_dash_gear_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_dash_gear_label.text = "D"
+	_gear_box.add_child(_dash_gear_label)
+
+	_arrow_left = _make_label(22, Color(1.0, 0.74, 0.24, 0.20), 4)
+	_arrow_left.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_arrow_left.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_arrow_left.text = "◀"
+	_dash.add_child(_arrow_left)
+
+	_arrow_right = _make_label(22, Color(1.0, 0.74, 0.24, 0.20), 4)
+	_arrow_right.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_arrow_right.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_arrow_right.text = "▶"
+	_dash.add_child(_arrow_right)
+
+	_surface_label = _make_label(14, Color(0.72, 0.78, 0.86, 0.86), 3)
+	_surface_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_surface_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_surface_label.text = "Asphalt"
+	_dash.add_child(_surface_label)
+
+
+func _process(delta: float) -> void:
+	if _arrow_left == null:
+		return
+	_dash_time += delta
+	var blink := fmod(_dash_time, 0.8) < 0.4
+	if _indicator == -1:
+		_arrow_left.modulate = Color(1.0, 0.78, 0.25, 1.0) if blink else Color(1.0, 0.78, 0.25, 0.32)
+	else:
+		_arrow_left.modulate = Color(1.0, 0.78, 0.25, 0.16)
+	if _indicator == 1:
+		_arrow_right.modulate = Color(1.0, 0.78, 0.25, 1.0) if blink else Color(1.0, 0.78, 0.25, 0.32)
+	else:
+		_arrow_right.modulate = Color(1.0, 0.78, 0.25, 0.16)
 
 
 func press_indicator(side: int) -> void:
@@ -167,8 +258,30 @@ func _layout() -> void:
 	_status_label.size = Vector2(vp.x * 0.58, 28)
 	_hint_label.position = Vector2(m, m + 28)
 	_hint_label.size = Vector2(vp.x * 0.6, 20)
-	_speed_label.position = Vector2(vp.x * 0.5 - 210.0, bottom - s * 0.30)
-	_speed_label.size = Vector2(420.0, 38)
+	# Dashboard panel: bottom centre, between the steering and pedal buttons.
+	var dw := clampf(s * 2.35, 200.0, 420.0)
+	var dh := clampf(s * 0.72, 84.0, 150.0)
+	_dash.position = Vector2(vp.x * 0.5 - dw * 0.5, bottom + s - dh)
+	_dash.size = Vector2(dw, dh)
+	_dash.pivot_offset = Vector2(dw * 0.5, dh * 0.5)
+	_speed_label.position = Vector2(dw * 0.04, dh * 0.02)
+	_speed_label.size = Vector2(dw * 0.42, dh * 0.62)
+	_speed_label.add_theme_font_size_override("font_size", int(clampf(dh * 0.50, 28.0, 58.0)))
+	_unit_label.position = Vector2(dw * 0.04, dh * 0.60)
+	_unit_label.size = Vector2(dw * 0.42, dh * 0.32)
+	_unit_label.add_theme_font_size_override("font_size", int(clampf(dh * 0.14, 10.0, 17.0)))
+	_gear_box.position = Vector2(dw * 0.505, dh * 0.13)
+	_gear_box.size = Vector2(dw * 0.175, dh * 0.48)
+	_dash_gear_label.add_theme_font_size_override("font_size", int(clampf(dh * 0.36, 20.0, 40.0)))
+	_arrow_left.position = Vector2(dw * 0.70, dh * 0.08)
+	_arrow_left.size = Vector2(dw * 0.11, dh * 0.34)
+	_arrow_right.position = Vector2(dw * 0.83, dh * 0.08)
+	_arrow_right.size = Vector2(dw * 0.11, dh * 0.34)
+	_arrow_left.add_theme_font_size_override("font_size", int(clampf(dh * 0.19, 14.0, 26.0)))
+	_arrow_right.add_theme_font_size_override("font_size", int(clampf(dh * 0.19, 14.0, 26.0)))
+	_surface_label.position = Vector2(dw * 0.50, dh * 0.64)
+	_surface_label.size = Vector2(dw * 0.46, dh * 0.28)
+	_surface_label.add_theme_font_size_override("font_size", int(clampf(dh * 0.145, 10.0, 16.0)))
 	_attrib_label.position = Vector2(0, vp.y - 22)
 	_attrib_label.size = Vector2(vp.x, 18)
 
@@ -226,7 +339,7 @@ func _input(event: InputEvent) -> void:
 					_:
 						_refresh_outputs()
 			elif event.position.x > get_viewport().get_visible_rect().size.x * 0.30:
-				start_camera_drag(idx)
+				_touches[idx] = "cam_drag"
 		else:
 			if _touches.has(idx):
 				var owner_id: String = _touches[idx]
@@ -240,10 +353,6 @@ func _input(event: InputEvent) -> void:
 		var idx: int = event.index
 		if _touches.has(idx) and _touches[idx] == "cam_drag":
 			camera_dragged.emit(event.relative)
-
-
-func start_camera_drag(idx: int) -> void:
-	_touches[idx] = "cam_drag"
 
 
 func _refresh_outputs() -> void:
