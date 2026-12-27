@@ -8,6 +8,8 @@ extends VehicleBody3D
 ## Bus types: AC coaches (220+ km/h), good non-AC company buses (180+ km/h)
 ## and local / city buses (140+ km/h). AC and company buses gain speed faster.
 ## Forward is -Z. Origin is on the ground under the bus centre.
+## One shared controller for all buses: the look and the specs live in
+## res://buses/<id>/ (bus.tscn, look.gd, paint.tres, spec.cfg).
 
 const WHEEL_RADIUS := 0.52
 const WHEEL_CIRC := TAU * WHEEL_RADIUS
@@ -45,19 +47,12 @@ const MAX_PITCH := 0.055
 const LEAN_SMOOTH := 5.0
 const GROUND_Y := 0.07
 
-## Bus types. top_kmh is the real top speed in 6th gear; torque is engine
-## torque in Nm (higher torque = faster gain of speed at the same mass).
-const BUS_TYPES := [
-	{"name": "Scania AC Coach", "cls": "AC coach", "top_kmh": 228.0, "torque": 1150.0, "mass": 12800.0},
-	{"name": "Volvo AC Coach", "cls": "AC coach", "top_kmh": 224.0, "torque": 1120.0, "mass": 12700.0},
-	{"name": "Hyundai AC Coach", "cls": "AC coach", "top_kmh": 222.0, "torque": 1110.0, "mass": 12600.0},
-	{"name": "Hino Company Bus", "cls": "Company bus", "top_kmh": 188.0, "torque": 760.0, "mass": 11800.0},
-	{"name": "BRTC Non-AC Bus", "cls": "Company bus", "top_kmh": 184.0, "torque": 740.0, "mass": 11600.0},
-	{"name": "Tata Company Bus", "cls": "Company bus", "top_kmh": 182.0, "torque": 730.0, "mass": 11500.0},
-	{"name": "BRTC Local Bus", "cls": "Local bus", "top_kmh": 146.0, "torque": 470.0, "mass": 10700.0},
-	{"name": "Dhaka City Bus", "cls": "City bus", "top_kmh": 142.0, "torque": 460.0, "mass": 10600.0},
-	{"name": "Chittagong Local Bus", "cls": "Local bus", "top_kmh": 144.0, "torque": 465.0, "mass": 10650.0},
-]
+## Bus folders: res://buses/<id>/ holds the scene, look, materials and spec.
+## The controller below is shared by all buses (physics, gears, horn).
+const BUS_IDS := ["hea", "hanif", "shyamoli", "ena", "sr", "eagle", "akota", "alhamra"]
+## Loaded from res://buses/<id>/spec.cfg (name, kind, top speed, seats, fare,
+## horn, engine sound).
+var BUS_TYPES: Array = []
 
 var road_index: RefCounted = null
 var input_throttle := 0.0
@@ -81,6 +76,12 @@ var bus_rpm := IDLE_RPM
 var shifting := false
 var gear_change_count := 0
 var engine_torque := 1150.0
+var bus_id := ""
+var bus_operator := ""
+var bus_seats := 40
+var bus_fare := 0
+var horn_hz: Array = [410.0, 516.0]
+var bus_engine_hz := 90.0
 
 var speed_kmh := 0.0
 var current_surface := "asphalt"
@@ -148,11 +149,7 @@ func _ready() -> void:
 		add_child(w)
 		wheels.append(w)
 
-	var model_script := preload("res://scripts/bus_model.gd")
-	model = model_script.new()
-	model.name = "Model"
-	add_child(model)
-	model.build(wheels)
+	_load_bus_types()
 
 	_horn_player = AudioStreamPlayer.new()
 	_horn_player.name = "Horn"
@@ -163,12 +160,78 @@ func _ready() -> void:
 	set_bus_type(bus_type_index)
 
 
+## Reads every bus folder's own spec.cfg and builds the bus list in BUS_IDS order.
+func _load_bus_types() -> void:
+	BUS_TYPES = []
+	for id in BUS_IDS:
+		var cfg := ConfigFile.new()
+		var path := "res://buses/%s/spec.cfg" % id
+		if cfg.load(path) != OK:
+			push_warning("BD BUS: cannot load " + path)
+			continue
+		BUS_TYPES.append({
+			"id": id, "name": str(cfg.get_value("bus", "name", id)), "op": str(cfg.get_value("bus", "op", id)),
+			"cls": str(cfg.get_value("bus", "cls", "Local bus")), "top_kmh": float(cfg.get_value("bus", "top", 140.0)),
+			"torque": float(cfg.get_value("bus", "torque", 470.0)), "mass": float(cfg.get_value("bus", "mass", 10700.0)),
+			"seats": int(cfg.get_value("bus", "seats", 40)), "fare": int(cfg.get_value("bus", "fare", 0)),
+			"eng": float(cfg.get_value("bus", "eng", 80.0)), "horn_hz": cfg.get_value("bus", "horn_hz", [410.0, 516.0]),
+		})
+
+
+## Builds (or swaps) the look of one bus folder. The old look is freed.
+func _set_model(id: String) -> void:
+	if model != null:
+		if model.get_parent() != null:
+			model.get_parent().remove_child(model)
+		model.queue_free()
+		model = null
+	var path := "res://buses/%s/bus.tscn" % id
+	if not ResourceLoader.exists(path):
+		push_warning("BD BUS: missing bus scene " + path)
+		return
+	var ps: PackedScene = load(path)
+	if ps == null:
+		return
+	var node: Node3D = ps.instantiate()
+	node.name = "Model"
+	add_child(node)
+	model = node
+	node.build(wheels)
+
+
+## Switches to a bus folder by id (used by the garage screen).
+func set_bus_by_id(id: String) -> bool:
+	for i in BUS_TYPES.size():
+		if str(BUS_TYPES[i]["id"]) == id:
+			set_bus_type(i)
+			return true
+	return false
+
+
 ## Selects a bus type: mass, torque, top speed and all 6 gear ratios follow.
 func set_bus_type(index: int) -> void:
+	if BUS_TYPES.is_empty():
+		_load_bus_types()
+	if BUS_TYPES.is_empty():
+		return
 	bus_type_index = posmod(index, BUS_TYPES.size())
 	var t: Dictionary = BUS_TYPES[bus_type_index]
+	bus_id = str(t["id"])
 	bus_type_name = str(t["name"])
+	bus_operator = str(t.get("op", bus_type_name))
 	bus_class = str(t["cls"])
+	bus_seats = int(t.get("seats", 40))
+	bus_fare = int(t.get("fare", 0))
+	bus_engine_hz = float(t.get("eng", 80.0))
+	var hz = t.get("horn_hz", [410.0, 516.0])
+	if hz is Array and hz.size() >= 2:
+		horn_hz = [float(hz[0]), float(hz[1])]
+	if _horn_player != null:
+		var was_playing := _horn_player.playing
+		_horn_player.stream = _make_horn_stream()
+		if was_playing:
+			_horn_player.play()
+	_set_model(bus_id)
 	top_speed_kmh = float(t["top_kmh"])
 	top_speed_ms = top_speed_kmh / 3.6
 	engine_torque = float(t["torque"])
@@ -447,15 +510,17 @@ func _physics_process(delta: float) -> void:
 
 
 func _make_horn_stream() -> AudioStreamWAV:
-	# Two-tone bus horn, 0.5 s seamless loop (410 Hz + 516 Hz + 820 Hz).
+	# Two-tone bus horn from the bus folder's horn_hz, 0.5 s seamless loop.
 	var rate := 22050
 	var dur := 0.5
 	var count := int(rate * dur)
 	var data := PackedByteArray()
 	data.resize(count * 2)
+	var f1 := float(horn_hz[0])
+	var f2 := float(horn_hz[1])
 	for i in count:
 		var t := float(i) / float(rate)
-		var s := 0.55 * sin(TAU * 410.0 * t) + 0.45 * sin(TAU * 516.0 * t) + 0.15 * sin(TAU * 820.0 * t)
+		var s := 0.55 * sin(TAU * f1 * t) + 0.45 * sin(TAU * f2 * t) + 0.15 * sin(TAU * f1 * 2.0 * t)
 		s = signf(s) * pow(absf(s), 0.6)
 		var v := int(clampf(s * 0.45, -1.0, 1.0) * 32767.0)
 		data[i * 2] = v & 0xFF
