@@ -68,9 +68,11 @@ func _ready() -> void:
 
 	var shape := CollisionShape3D.new()
 	var box := BoxShape3D.new()
-	box.size = Vector3(2.42, 2.55, 10.4)
+	# Collider bottom sits 1.175 m above the road so the long front overhang
+	# does not hit the surface at the foot of a flyover ramp (see RoadShape).
+	box.size = Vector3(2.42, 2.05, 10.4)
 	shape.shape = box
-	shape.position = Vector3(0.0, 1.95, 0.0)
+	shape.position = Vector3(0.0, 2.20, 0.0)
 	add_child(shape)
 
 	var defs := [
