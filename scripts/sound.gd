@@ -118,6 +118,11 @@ func _player(player_name: String, stream: AudioStream, db: float) -> AudioStream
 	p.name = player_name
 	p.stream = stream
 	p.volume_db = db
+	# Volume sliders: engine / bus sounds on "Engine", city bed on "Environment".
+	if AudioServer.get_bus_index("Engine") >= 0 and player_name != "Ambient" and player_name != "AmbientFX":
+		p.bus = "Engine"
+	elif AudioServer.get_bus_index("Environment") >= 0:
+		p.bus = "Environment"
 	add_child(p)
 	return p
 
@@ -144,7 +149,11 @@ func _update_engine(dt: float) -> void:
 	var rate := 9.0 if target_rpm > engine_rpm else 6.0
 	engine_rpm = lerpf(engine_rpm, target_rpm, clampf(rate * dt, 0.0, 1.0))
 	var firing := engine_rpm * 0.05
-	_eng.pitch_scale = clampf(firing / ENG_BASE_HZ, 0.55, 2.6)
+	# Each bus folder has its own engine sound base (spec.cfg eng).
+	var hz_scale := 1.0
+	if bus.get("bus_engine_hz") != null:
+		hz_scale = clampf(float(bus.bus_engine_hz) / 80.0, 0.5, 1.6)
+	_eng.pitch_scale = clampf(firing / (ENG_BASE_HZ * hz_scale), 0.55, 2.6)
 	engine_load = clampf(throttle * 0.7 + (engine_rpm - IDLE_RPM) / (MAX_RPM - IDLE_RPM) * 0.5, 0.0, 1.0)
 	_eng.volume_db = lerpf(-15.0, -5.0, engine_load)
 	# A small clunk at every gear change (auto shift up / down, D-N-R).

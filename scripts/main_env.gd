@@ -46,6 +46,8 @@ var _sun: DirectionalLight3D
 var _headlights: Array = []
 var _tod_index := 0
 var _night := 0.0
+var _tod_shadow_ok := true
+var _fog_base := 0.00030
 
 
 ## Cycles warm afternoon -> golden evening -> night.
@@ -72,14 +74,16 @@ func _apply_time_of_day(index: int) -> void:
 		_env.ambient_light_color = p["ambient"]
 		_env.ambient_light_energy = float(p["amb_energy"])
 		_env.fog_light_color = p["fog_color"]
-		_env.fog_density = float(p["fog_density"])
+		_fog_base = float(p["fog_density"])
+		_env.fog_density = _fog_base * float(_env.get_meta("fog_mul", 1.0))
 		_env.fog_sky_affect = float(p["fog_sky"])
 		RenderingServer.set_default_clear_color(p["fog_color"])
 	if _sun != null:
 		_sun.rotation_degrees = p["sun_rot"]
 		_sun.light_color = p["sun_color"]
 		_sun.light_energy = float(p["sun_energy"])
-		_sun.shadow_enabled = bool(p["shadow"])
+		_tod_shadow_ok = bool(p["shadow"])
+		_sun.shadow_enabled = _tod_shadow_ok and bool(_env.get_meta("shadow_ok", true))
 	# Tell the world parts how dark it is: lit windows, lamp glow, tail lights.
 	if world_detail != null:
 		world_detail.set_night(_night)
@@ -98,6 +102,20 @@ func _apply_time_of_day(index: int) -> void:
 		l.visible = hl > 0.01
 	if bus != null and bus.model != null and bus.model._mat.has("headlight"):
 		bus.model._mat["headlight"].emission_energy_multiplier = 1.4 + 2.6 * hl
+
+
+## Fog density multiplier from the graphics settings (view distance).
+func _apply_fog(mul: float) -> void:
+	if _env != null:
+		_env.fog_density = _fog_base * clampf(mul, 0.4, 2.0)
+
+
+## Quality settings hook: shadow on/off from the shadow preset.
+func _on_quality_changed(rv: Dictionary) -> void:
+	if _env != null:
+		_env.set_meta("shadow_ok", bool(rv.get("shadow_on", true)))
+	if _sun != null:
+		_sun.shadow_enabled = _tod_shadow_ok and bool(rv.get("shadow_on", true))
 
 
 ## Two spot lights on the bus front for night driving (no shadows: cheap).
@@ -132,7 +150,7 @@ func _build_environment() -> void:
 	_sky_mat.ground_horizon_color = Color(0.94, 0.80, 0.62)
 	_sky_mat.sun_angle_max = 12.0
 	_sky_mat.sun_curve = 0.08
-	sky.sky_material = _sky_mat
+sky.sky_material = _sky_mat
 	_env.sky = sky
 	_env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	_env.ambient_light_color = Color(0.66, 0.67, 0.76)

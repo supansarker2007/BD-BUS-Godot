@@ -35,15 +35,23 @@ func _ready() -> void:
 	far = 6000.0
 
 
+func _cam_sens() -> float:
+	var sd = get_node_or_null("/root/Settings")
+	if sd != null:
+		return float(sd.get_value("controls", "camera_sensitivity"))
+	return 1.0
+
+
 func drag(relative: Vector2) -> void:
 	_dragging = true
 	_idle = 0.0
+	var sens := _cam_sens()
 	if _mode == DRIVER_MODE:
-		head_yaw = clampf(head_yaw - relative.x * 0.0045, -2.3, 2.3)
-		head_pitch = clampf(head_pitch - relative.y * 0.0030, -0.55, 0.45)
+		head_yaw = clampf(head_yaw - relative.x * 0.0045 * sens, -2.3, 2.3)
+		head_pitch = clampf(head_pitch - relative.y * 0.0030 * sens, -0.55, 0.45)
 	else:
-		orbit_yaw -= relative.x * 0.006
-		pitch = clampf(pitch + relative.y * 0.004, MIN_PITCH, MAX_PITCH)
+		orbit_yaw -= relative.x * 0.006 * sens
+		pitch = clampf(pitch + relative.y * 0.004 * sens, MIN_PITCH, MAX_PITCH)
 
 
 func drag_ended() -> void:
