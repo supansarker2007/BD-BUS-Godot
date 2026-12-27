@@ -1,77 +1,109 @@
 extends Node
-## Loads BD BUS OpenStreetMap road tiles on demand from the existing
-## BD-BUS GitHub Pages map-data folder. Downloaded tiles are kept in
-## user://map_cache so later launches work without internet.
+## Loads BD BUS OpenStreetMap road tiles from the existing BD-BUS GitHub Pages
+## map-data folder. Releases: no threads, clear error state, retry with back-off,
+## cached tiles in user://map_cache and a bundled fallback start tile so the
+## world is never empty.
 
 signal manifest_ready(manifest: Dictionary)
 signal tile_ready(key: String, features: Array)
+signal tile_replaced(key: String, features: Array)
 signal tile_failed(key: String)
 
 const BASE_URL := "https://supansarker2007.github.io/BD-BUS/map-data/"
 const CACHE_DIR := "user://map_cache"
 const FALLBACK_DIR := "res://assets/fallback"
-const MAX_ACTIVE_REQUESTS := 3
+const MAX_ACTIVE_REQUESTS := 4
 const MAX_CACHED_FILES := 160
+const MANIFEST_TIMEOUT := 12.0
+const TILE_TIMEOUT := 30.0
+const TILE_TRIES := 3
+const RETRY_DELAY := 10.0
 
 var tile_degrees: float = 0.05
 var manifest: Dictionary = {}
 var failed_tiles: Dictionary = {}
 
+# Counters for tests and the status line.
+var net_downloads := 0
+var cache_hits := 0
+var fallback_uses := 0
+var net_failures := 0
+
 var _queue: Array = []
 var _requested: Dictionary = {}
-var _active: int = 0
+var _active := 0
+var _manifest_tries := 0
+var _fallback_keys: Dictionary = {}
+var _retry: Dictionary = {}       # key -> {"t": seconds, "fallback": bool}
+
+
+func _ready() -> void:
+	set_process(true)
 
 
 func start() -> void:
-	DirAccess.make_dir_recursive_absolute(CACHE_DIR)
-	# Use the cached manifest first so buildings and tiles work offline too.
+	_ensure_dirs()
 	var cache_path := CACHE_DIR + "/manifest.json"
 	if FileAccess.file_exists(cache_path):
 		var parsed = JSON.parse_string(FileAccess.get_file_as_string(cache_path))
 		if parsed is Dictionary and parsed.has("tileDegrees"):
-			manifest = parsed
-			var td0 := float(manifest["tileDegrees"])
-			if td0 > 0.001 and td0 < 1.0:
-				tile_degrees = td0
-			manifest_ready.emit(manifest)
+			_apply_manifest(parsed)
 			return
 	_request_manifest()
 
 
+func _ensure_dirs() -> void:
+	# globalize_path: "user://..." must become a real path first on Android.
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(CACHE_DIR))
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(CACHE_DIR + "/buildings"))
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(CACHE_DIR + "/landcover"))
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(CACHE_DIR + "/poi"))
+
+
+func _apply_manifest(parsed: Dictionary) -> void:
+	manifest = parsed
+	var td := float(manifest.get("tileDegrees", 0.05))
+	if td > 0.001 and td < 1.0:
+		tile_degrees = td
+	manifest_ready.emit(manifest)
+
+
 func _request_manifest() -> void:
+	_manifest_tries += 1
 	var req := HTTPRequest.new()
-	req.timeout = 20.0
+	req.name = "ManifestRequest"
+	req.timeout = MANIFEST_TIMEOUT
+	req.use_threads = false
 	add_child(req)
 	req.request_completed.connect(_on_manifest_done.bind(req))
 	var err := req.request(BASE_URL + "manifest.json")
 	if err != OK:
 		req.queue_free()
-		_use_fallback_manifest()
+		_manifest_failed()
 
 
 func _on_manifest_done(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray, req: HTTPRequest) -> void:
 	req.queue_free()
-	if result == HTTPRequest.RESULT_SUCCESS and code == 200:
+	if result == HTTPRequest.RESULT_SUCCESS and code == 200 and body.size() > 0:
 		var parsed = JSON.parse_string(body.get_string_from_utf8())
-		if parsed is Dictionary:
-			manifest = parsed
+		if parsed is Dictionary and parsed.has("tileDegrees"):
 			var mf := FileAccess.open(CACHE_DIR + "/manifest.json", FileAccess.WRITE)
 			if mf != null:
 				mf.store_buffer(body)
 				mf.close()
-			if manifest.has("tileDegrees"):
-				var td := float(manifest["tileDegrees"])
-				if td > 0.001 and td < 1.0:
-					tile_degrees = td
-			manifest_ready.emit(manifest)
+			_apply_manifest(parsed)
 			return
-	_use_fallback_manifest()
+	_manifest_failed()
 
 
-func _use_fallback_manifest() -> void:
-	manifest = {"tileDegrees": 0.05, "source": "bundled fallback"}
-	tile_degrees = 0.05
-	manifest_ready.emit(manifest)
+func _manifest_failed() -> void:
+	# Try once more quickly, then fall back to the built-in grid so the world
+	# can still load tiles (and keeps retrying on tile level).
+	if _manifest_tries < 2:
+		await get_tree().create_timer(2.0).timeout
+		_request_manifest()
+		return
+	_apply_manifest({"tileDegrees": 0.05, "source": "bundled fallback"})
 
 
 func request_tile(key: String) -> void:
@@ -84,63 +116,123 @@ func request_tile(key: String) -> void:
 		var raw := FileAccess.get_file_as_bytes(cache_path)
 		var text := _gunzip(raw)
 		if text != "":
-			_deliver(key, text)
+			cache_hits += 1
+			_deliver(key, text, false)
 			return
-	_queue.append(key)
+	_queue.append({"key": key, "tries": 0, "replace": false})
 	_pump()
 
 
 func _pump() -> void:
 	while _active < MAX_ACTIVE_REQUESTS and not _queue.is_empty():
-		var key: String = _queue.pop_front()
+		var item: Dictionary = _queue.pop_front()
+		var key := str(item["key"])
 		_active += 1
 		var req := HTTPRequest.new()
-		req.timeout = 25.0
+		req.name = "TileRequest_" + key
+		req.timeout = TILE_TIMEOUT
+		req.use_threads = false
 		add_child(req)
-		req.request_completed.connect(_on_tile_done.bind(key, req))
+		req.request_completed.connect(_on_tile_done.bind(key, req, item))
 		var err := req.request(BASE_URL + key + ".json.gz")
 		if err != OK:
 			_active -= 1
 			req.queue_free()
-			_tile_failed(key)
+			_net_tile_failed(item)
 
 
-func _on_tile_done(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray, key: String, req: HTTPRequest) -> void:
+func _on_tile_done(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray, key: String, req: HTTPRequest, item: Dictionary) -> void:
 	req.queue_free()
 	_active = maxi(0, _active - 1)
 	if result == HTTPRequest.RESULT_SUCCESS and code == 200 and body.size() > 0:
 		var text := _gunzip(body)
 		if text != "":
+			net_downloads += 1
 			_save_cache(key, body)
-			_deliver(key, text)
+			_deliver(key, text, bool(item.get("replace", false)))
 			_pump()
 			return
-	_tile_failed(key)
+	_net_tile_failed(item)
 	_pump()
 
 
-func _tile_failed(key: String) -> void:
-	# Offline first launch: try the small bundled fallback tile, if any.
-	var fallback_path := FALLBACK_DIR + "/" + key + ".json.gz"
-	if FileAccess.file_exists(fallback_path):
-		var raw := FileAccess.get_file_as_bytes(fallback_path)
-		var text := _gunzip(raw)
-		if text != "":
-			_deliver(key, text)
-			return
+func _net_tile_failed(item: Dictionary) -> void:
+	net_failures += 1
+	var key := str(item["key"])
+	var replace := bool(item.get("replace", false))
+	if replace:
+		# Real tile retry behind an already shown fallback tile.
+		_requested.erase(key)
+		_retry[key] = {"t": RETRY_DELAY * 3.0, "fallback": true}
+		return
+	item["tries"] = int(item["tries"]) + 1
+	if int(item["tries"]) < TILE_TRIES:
+		_queue.append(item)
+		return
 	_requested.erase(key)
+	# All network tries failed: use the bundled fallback tile if there is one,
+	# and keep retrying the network tile quietly in the background.
+	if _use_fallback(key):
+		return
 	failed_tiles[key] = true
+	_retry[key] = {"t": RETRY_DELAY, "fallback": false}
 	tile_failed.emit(key)
 
 
-func _deliver(key: String, text: String) -> void:
+func _use_fallback(key: String) -> bool:
+	var path := FALLBACK_DIR + "/" + key + ".json.gz"
+	if not FileAccess.file_exists(path):
+		return false
+	var text := _gunzip(FileAccess.get_file_as_bytes(path))
+	if text == "":
+		return false
+	var parsed = JSON.parse_string(text)
+	if not (parsed is Array):
+		return false
+	fallback_uses += 1
+	_fallback_keys[key] = true
+	_retry[key] = {"t": RETRY_DELAY * 2.0, "fallback": true}
+	tile_ready.emit(key, parsed)
+	return true
+
+
+func _deliver(key: String, text: String, replace: bool) -> void:
 	var parsed = JSON.parse_string(text)
 	_requested.erase(key)
 	if parsed is Array:
-		tile_ready.emit(key, parsed)
+		if replace:
+			_fallback_keys.erase(key)
+			tile_replaced.emit(key, parsed)
+		else:
+			tile_ready.emit(key, parsed)
 	else:
+		if replace:
+			_retry[key] = {"t": RETRY_DELAY * 3.0, "fallback": true}
+			return
+		_requested.erase(key)
 		failed_tiles[key] = true
+		_retry[key] = {"t": RETRY_DELAY, "fallback": false}
 		tile_failed.emit(key)
+
+
+func _process(delta: float) -> void:
+	if _retry.is_empty():
+		return
+	for key in _retry.keys():
+		var rec: Dictionary = _retry[key]
+		rec["t"] = float(rec["t"]) - delta
+		if float(rec["t"]) > 0.0:
+			continue
+		_retry.erase(key)
+		if bool(rec.get("fallback", false)):
+			# Quietly ask the network again; a real tile replaces the fallback.
+			if not _requested.has(key):
+				_requested[key] = true
+				_queue.append({"key": key, "tries": 0, "replace": true})
+				_pump()
+		else:
+			failed_tiles.erase(key)
+			# The scene asks for this tile again on its next streaming tick.
 
 
 func _gunzip(raw: PackedByteArray) -> String:
