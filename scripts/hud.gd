@@ -9,6 +9,7 @@ signal horn_changed(on: bool)
 signal time_cycled
 signal door_toggled
 signal skip_requested
+signal bus_type_cycled
 var steer_output := 0.0
 var throttle_output := 0.0
 var handbrake_output := false
@@ -54,7 +55,7 @@ func _ready() -> void:
 	_attrib_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_root.add_child(_attrib_label)
 	_hint_label = _make_label(13, Color(1, 1, 1, 0.72), 4)
-	_hint_label.text = "Drag screen: look · CAM: view · Gear: D/N/R"
+	_hint_label.text = "Drag screen: look · CAM: view · Gear: D/N/R (auto 6) · BUS: type"
 	_root.add_child(_hint_label)
 	_time_label = _make_label(12, Color(1.0, 0.94, 0.78, 0.88), 3)
 	_time_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -86,6 +87,7 @@ func _ready() -> void:
 	_add_button("handbrake", "HB", Color(0.32, 0.16, 0.06, 0.66), 20)
 	_add_button("horn", "HORN", Color(0.32, 0.16, 0.06, 0.66), 18)
 	_add_button("gear", "D", Color(0.10, 0.10, 0.14, 0.70), 26)
+	_add_button("bus", "BUS", Color(0.20, 0.14, 0.34, 0.70), 18)
 	_add_button("ind_left", "L", Color(0.36, 0.24, 0.04, 0.66), 20)
 	_add_button("ind_right", "R", Color(0.36, 0.24, 0.04, 0.66), 20)
 	_add_button("cam", "CAM", Color(0.16, 0.16, 0.20, 0.66), 20)
@@ -134,6 +136,9 @@ func set_nav_arrow(angle: float, on: bool) -> void:
 	_nav_arrow.visible = on
 	if on:
 		_nav_arrow.rotation = angle
+func set_bus_type(text: String) -> void:
+	if _hint_label != null:
+		_hint_label.text = "Drag screen: look · Gear D/N/R (auto 6) · BUS: %s" % text
 func set_gear(text: String) -> void:
 	if _gear_button_label != null:
 		_gear_button_label.text = text
@@ -258,6 +263,7 @@ func _layout() -> void:
 		"handbrake": Rect2(vp.x - m - small, bottom - small - g, small, small),
 		"horn": Rect2(vp.x - m - 2.0 * small - g, bottom - small - g, small, small),
 		"gear": Rect2(m, m + 66.0, s * 0.86, s * 0.50),
+		"bus": Rect2(m + s * 0.86 + g, m + 66.0, s * 0.86, s * 0.50),
 		"ind_left": Rect2(m, m + 66.0 + s * 0.50 + g, s * 0.40, s * 0.42),
 		"ind_right": Rect2(m + s * 0.40 + g, m + 66.0 + s * 0.50 + g, s * 0.40, s * 0.42),
 		"cam": Rect2(vp.x - m - s * 1.15, m, s * 1.15, s * 0.48),
@@ -350,6 +356,10 @@ func _input(event: InputEvent) -> void:
 						_set_button_pressed(hit, false)
 					"gear":
 						gear_cycled.emit()
+						_touches.erase(idx)
+						_set_button_pressed(hit, false)
+					"bus":
+						bus_type_cycled.emit()
 						_touches.erase(idx)
 						_set_button_pressed(hit, false)
 					"ind_left":
