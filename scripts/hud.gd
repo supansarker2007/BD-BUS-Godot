@@ -10,6 +10,8 @@ signal time_cycled
 signal door_toggled
 signal skip_requested
 signal bus_type_cycled
+signal garage_requested
+signal settings_requested
 var steer_output := 0.0
 var throttle_output := 0.0
 var handbrake_output := false
@@ -42,6 +44,7 @@ var _pax_label: Label
 var _msg_label: Label
 var _nav_arrow: Label
 var _door_on := false
+var _locked := false
 func _ready() -> void:
 	layer = 10
 	_root = Control.new()
@@ -96,6 +99,8 @@ func _ready() -> void:
 	_add_button("time", "TIME", Color(0.06, 0.20, 0.28, 0.66), 18)
 	_add_button("door", "DOOR", Color(0.10, 0.30, 0.36, 0.70), 18)
 	_add_button("skip", "SKIP", Color(0.36, 0.14, 0.10, 0.66), 18)
+	_add_button("garage", "GARAGE", Color(0.12, 0.26, 0.30, 0.70), 16)
+	_add_button("settings", "SET", Color(0.14, 0.20, 0.28, 0.70), 18)
 	_gear_button_label = null
 	for b in _buttons:
 		if b["id"] == "gear":
@@ -117,6 +122,13 @@ func set_time_name(time_name: String) -> void:
 	_time_name = time_name
 	if _time_label != null:
 		_time_label.text = time_name
+func set_locked(locked: bool) -> void:
+	_locked = locked
+	if locked:
+		_touches.clear()
+		_refresh_outputs()
+
+
 func set_door(open: bool) -> void:
 	_door_on = open
 	for b in _buttons:
@@ -272,7 +284,15 @@ func _layout() -> void:
 		"time": Rect2(vp.x - m - s * 2.35, m, s * 1.15, s * 0.48),
 		"skip": Rect2(vp.x - m - s * 3.55, m, s * 1.15, s * 0.48),
 		"door": Rect2(vp.x - m - 3.0 * small - 2.0 * g, bottom - small - g, small, small),
+		"garage": Rect2(vp.x - m - s * 4.80, m, s * 1.18, s * 0.48),
+		"settings": Rect2(vp.x - m - s * 6.05, m, s * 1.18, s * 0.48),
 	}
+	# Button layout: 0 = normal, 1 = steering buttons swapped (left-handed).
+	var sd = get_node_or_null("/root/Settings")
+	if sd != null and int(sd.get_value("controls", "button_layout")) == 1:
+		var tmp: Rect2 = rects["left"]
+		rects["left"] = rects["right"]
+		rects["right"] = tmp
 	for b in _buttons:
 		var r: Rect2 = rects[b["id"]]
 		var node: Panel = b["node"]
@@ -334,6 +354,8 @@ func _set_button_pressed(id: String, pressed: bool) -> void:
 			elif not (id == "ind_left" or id == "ind_right"):
 				node.modulate = Color(1.0, 0.92, 0.55, 1.0) if pressed else Color(1, 1, 1, 1)
 func _input(event: InputEvent) -> void:
+	if _locked:
+		return
 	if event is InputEventScreenTouch:
 		var idx: int = event.index
 		if event.pressed:
@@ -380,6 +402,14 @@ func _input(event: InputEvent) -> void:
 						_set_button_pressed(hit, false)
 					"skip":
 						skip_requested.emit()
+						_touches.erase(idx)
+						_set_button_pressed(hit, false)
+					"garage":
+						garage_requested.emit()
+						_touches.erase(idx)
+						_set_button_pressed(hit, false)
+					"settings":
+						settings_requested.emit()
 						_touches.erase(idx)
 						_set_button_pressed(hit, false)
 					_:
