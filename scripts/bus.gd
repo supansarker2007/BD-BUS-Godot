@@ -1,10 +1,16 @@
 extends VehicleBody3D
 ## Real bus physics on Godot's raycast vehicle (VehicleBody3D + 4 VehicleWheel3D).
 ## Mass, spring/damper suspension, tyre grip per real OSM road surface,
-## speed-sensitive steering, service brake, handbrake, D/N/R gear.
+## speed-sensitive steering, service brake, handbrake, D/N/R selector.
+## Automatic 6-speed gearbox in D: shifts up and down from speed and throttle,
+## gear ratios come from the bus top speed, so the bus reaches its own top
+## speed in 6th gear. R is a slow, strong reverse gear.
+## Bus types: AC coaches (220+ km/h), good non-AC company buses (180+ km/h)
+## and local / city buses (140+ km/h). AC and company buses gain speed faster.
 ## Forward is -Z. Origin is on the ground under the bus centre.
 
 const WHEEL_RADIUS := 0.52
+const WHEEL_CIRC := TAU * WHEEL_RADIUS
 const WHEEL_REST := 0.42
 const SUSP_STIFF := 24.0
 const SUSP_DIFF := 9.8 / (4.0 * SUSP_STIFF)
@@ -12,12 +18,20 @@ const MOUNT_Y := WHEEL_REST + WHEEL_RADIUS - SUSP_DIFF
 const FRONT_Z := -3.35
 const REAR_Z := 3.25
 const HALF_TRACK := 1.12
-const MASS := 10500.0
-const MAX_ENGINE_FORCE := 9000.0
 const MAX_BRAKE := 320.0
 const HANDBRAKE := 520.0
-const MAX_SPEED := 26.0
-const MAX_REVERSE := 6.5
+const IDLE_RPM := 650.0
+const MAX_RPM := 2100.0
+const SHIFT_UP_RPM := 1880.0
+const SHIFT_DOWN_RPM := 1020.0
+const KICKDOWN_RPM := 1120.0
+const SHIFT_TIME_UP := 0.38
+const SHIFT_TIME_DOWN := 0.30
+const GEAR_SPREAD := 1.40
+const REVERSE_TOP_KMH := 22.0
+const GEAR_EFF := 0.88
+# Air drag and rolling resistance coefficients (used for all bus types).
+const AIR_DRAG := 0.24
 const STEER_LOW := 0.52
 const STEER_HIGH := 0.10
 const STEER_RATE := 1.9
@@ -31,13 +45,42 @@ const MAX_PITCH := 0.055
 const LEAN_SMOOTH := 5.0
 const GROUND_Y := 0.07
 
+## Bus types. top_kmh is the real top speed in 6th gear; torque is engine
+## torque in Nm (higher torque = faster gain of speed at the same mass).
+const BUS_TYPES := [
+	{"name": "Scania AC Coach", "cls": "AC coach", "top_kmh": 228.0, "torque": 1150.0, "mass": 12800.0},
+	{"name": "Volvo AC Coach", "cls": "AC coach", "top_kmh": 224.0, "torque": 1120.0, "mass": 12700.0},
+	{"name": "Hyundai AC Coach", "cls": "AC coach", "top_kmh": 222.0, "torque": 1110.0, "mass": 12600.0},
+	{"name": "Hino Company Bus", "cls": "Company bus", "top_kmh": 188.0, "torque": 760.0, "mass": 11800.0},
+	{"name": "BRTC Non-AC Bus", "cls": "Company bus", "top_kmh": 184.0, "torque": 740.0, "mass": 11600.0},
+	{"name": "Tata Company Bus", "cls": "Company bus", "top_kmh": 182.0, "torque": 730.0, "mass": 11500.0},
+	{"name": "BRTC Local Bus", "cls": "Local bus", "top_kmh": 146.0, "torque": 470.0, "mass": 10700.0},
+	{"name": "Dhaka City Bus", "cls": "City bus", "top_kmh": 142.0, "torque": 460.0, "mass": 10600.0},
+	{"name": "Chittagong Local Bus", "cls": "Local bus", "top_kmh": 144.0, "torque": 465.0, "mass": 10650.0},
+]
+
 var road_index: RefCounted = null
 var input_throttle := 0.0
 var input_steer := 0.0
 var handbrake_input := false
+## Selector position: "D" (auto 1..6), "N", or "R".
 var gear := "D"
 var indicator := 0
 var horn_on := false
+
+# Bus type and gearbox state (read by the HUD, the sound and the tests).
+var bus_type_index := 0
+var bus_type_name := ""
+var bus_class := ""
+var top_speed_kmh := 228.0
+var top_speed_ms := 63.33
+var gear_index := 1
+var gear_ratios: Array = []
+var reverse_ratio := 18.0
+var bus_rpm := IDLE_RPM
+var shifting := false
+var gear_change_count := 0
+var engine_torque := 1150.0
 
 var speed_kmh := 0.0
 var current_surface := "asphalt"
@@ -53,16 +96,23 @@ var _lat_accel := 0.0
 var _long_accel := 0.0
 var _lean_x := 0.0
 var _lean_z := 0.0
+var _shift_timer := 0.0
+var _shift_to := 1
+var _mass := 10600.0
+var _engine_brake := 0.0
 
 
 func _ready() -> void:
 	collision_layer = 2
 	collision_mask = 1
-	mass = MASS
+	mass = _mass
 	center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
 	center_of_mass = Vector3(0.0, 0.88, 0.20)
 	can_sleep = false
 	continuous_cd = true
+	# Replace the project default linear damp (0.1), or the bus would lose
+	# speed on its own and never reach the high top speeds of the coaches.
+	linear_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
 	linear_damp = 0.0
 	angular_damp = 0.9
 
@@ -110,6 +160,62 @@ func _ready() -> void:
 	_horn_player.volume_db = -9.0
 	add_child(_horn_player)
 
+	set_bus_type(bus_type_index)
+
+
+## Selects a bus type: mass, torque, top speed and all 6 gear ratios follow.
+func set_bus_type(index: int) -> void:
+	bus_type_index = posmod(index, BUS_TYPES.size())
+	var t: Dictionary = BUS_TYPES[bus_type_index]
+	bus_type_name = str(t["name"])
+	bus_class = str(t["cls"])
+	top_speed_kmh = float(t["top_kmh"])
+	top_speed_ms = top_speed_kmh / 3.6
+	engine_torque = float(t["torque"])
+	_mass = float(t["mass"])
+	if is_inside_tree():
+		mass = _mass
+	# Overall ratio in 6th gear puts the engine at MAX_RPM at top speed.
+	var top_ratio := (MAX_RPM * TAU / 60.0) / (top_speed_ms / WHEEL_RADIUS)
+	gear_ratios = []
+	for i in 6:
+		# gear 1 is the lowest (largest ratio), gear 6 is the top gear.
+		gear_ratios.append(top_ratio * pow(GEAR_SPREAD, float(5 - i)))
+	# Reverse: slow top speed, large ratio (strong pull at low speed).
+	reverse_ratio = (MAX_RPM * TAU / 60.0) / ((REVERSE_TOP_KMH / 3.6) / WHEEL_RADIUS)
+	gear_index = 1
+	shifting = false
+	_shift_timer = 0.0
+	bus_rpm = IDLE_RPM
+
+
+func cycle_bus_type() -> void:
+	set_bus_type(bus_type_index + 1)
+
+
+func current_ratio() -> float:
+	if gear == "R":
+		return reverse_ratio
+	if gear == "D":
+		return float(gear_ratios[clampi(gear_index, 1, 6) - 1])
+	return 0.0
+
+
+## Text for the HUD gear box: "D1".."D6", "N", "R".
+func gear_label() -> String:
+	if gear == "D":
+		return "D%d" % gear_index
+	return gear
+
+
+## Engine torque factor from rpm: pulls well in the middle, falls at redline.
+func _torque_factor(rpm: float) -> float:
+	if rpm <= 1400.0:
+		return lerpf(0.60, 1.0, clampf((rpm - IDLE_RPM) / (1400.0 - IDLE_RPM), 0.0, 1.0))
+	if rpm <= 1850.0:
+		return 1.0
+	return lerpf(1.0, 0.78, clampf((rpm - 1850.0) / (MAX_RPM - 1850.0), 0.0, 1.0))
+
 
 ## Teleports the bus to a world position (y is ground height) and heading.
 func place(pos: Vector3, heading: float) -> void:
@@ -127,6 +233,10 @@ func place(pos: Vector3, heading: float) -> void:
 		model.rotation.x = 0.0
 		model.rotation.z = 0.0
 	gear = "D"
+	gear_index = 1
+	shifting = false
+	_shift_timer = 0.0
+	bus_rpm = IDLE_RPM
 	indicator = 0
 	horn_on = false
 	if _horn_player != null:
@@ -141,6 +251,10 @@ func cycle_gear() -> void:
 			gear = "R"
 		_:
 			gear = "D"
+	gear_index = 1
+	shifting = false
+	_shift_timer = 0.0
+	gear_change_count += 1
 
 
 func toggle_indicator(side: int) -> void:
@@ -164,6 +278,13 @@ func is_flipped() -> bool:
 	return global_transform.basis.y.y < 0.2
 
 
+func _begin_shift(to_gear: int) -> void:
+	_shift_to = to_gear
+	shifting = true
+	_shift_timer = SHIFT_TIME_UP if to_gear > gear_index else SHIFT_TIME_DOWN
+	gear_change_count += 1
+
+
 func _physics_process(delta: float) -> void:
 	if wheels.is_empty():
 		return
@@ -180,7 +301,7 @@ func _physics_process(delta: float) -> void:
 	var steer_input := clampf(input_steer, -1.0, 1.0)
 
 	# Steering angle gets smaller at high speed (like a real bus).
-	var speed_ratio := clampf(absf(forward_speed) / MAX_SPEED, 0.0, 1.0)
+	var speed_ratio := clampf(absf(forward_speed) / 26.0, 0.0, 1.0)
 	var steer_limit := lerpf(STEER_LOW, STEER_HIGH, speed_ratio * speed_ratio)
 	var target_steering := -steer_input * steer_limit
 	# Smoother at speed: the wheel turns fast when slow and gently when fast.
@@ -190,15 +311,45 @@ func _physics_process(delta: float) -> void:
 	_steering = move_toward(_steering, target_steering, steer_rate * delta)
 	steering = _steering
 
-	# Gearbox: D = drive, N = neutral, R = reverse.
+	# ---- Automatic gearbox (D) ----------------------------------------
+	var ratio := current_ratio()
+	if gear == "D":
+		if shifting:
+			_shift_timer -= delta
+			if _shift_timer <= 0.0:
+				shifting = false
+				gear_index = clampi(_shift_to, 1, 6)
+				ratio = current_ratio()
+		else:
+			# Engine rpm in the current gear from the road speed.
+			var wheel_rad := forward_speed / WHEEL_RADIUS
+			var rpm_now := absf(wheel_rad) * ratio * 60.0 / TAU
+			if forward_speed < 0.3 and gear_index > 1:
+				# Almost stopped: drop to first gear for the next pull away.
+				gear_index = 1
+				ratio = current_ratio()
+				rpm_now = 0.0
+			elif rpm_now > SHIFT_UP_RPM and gear_index < 6 and pedal_accel > 0.12:
+				_begin_shift(gear_index + 1)
+			elif gear_index > 1 and (rpm_now < SHIFT_DOWN_RPM or (pedal_accel > 0.8 and rpm_now < KICKDOWN_RPM)):
+				_begin_shift(gear_index - 1)
+
+	# ---- Engine torque and force --------------------------------------
 	var engine := 0.0
 	var brake := 0.0
+	var rpm_for_torque := bus_rpm
 	if gear == "D":
-		if pedal_accel > 0.01:
+		if shifting:
+			# Clutch open during the shift: no drive, slight engine braking.
+			_engine_brake = lerpf(_engine_brake, 0.0, clampf(delta * 8.0, 0.0, 1.0))
+		elif pedal_accel > 0.01:
 			if forward_speed < -0.4:
 				brake = pedal_accel * MAX_BRAKE
 			else:
-				engine = pedal_accel * MAX_ENGINE_FORCE * clampf((MAX_SPEED - forward_speed) / 3.5, 0.0, 1.0)
+				# Rev limiter: fuel cut at MAX_RPM, so top speed is reached in 6th.
+				var rpm_live := maxf(IDLE_RPM + 200.0 * pedal_accel, absf(forward_speed / WHEEL_RADIUS) * current_ratio() * 60.0 / TAU)
+				if rpm_live < MAX_RPM:
+					engine = pedal_accel * engine_torque * _torque_factor(rpm_live) * current_ratio() * GEAR_EFF / WHEEL_RADIUS
 		if pedal_brake > 0.01:
 			brake = maxf(brake, pedal_brake * MAX_BRAKE)
 	elif gear == "R":
@@ -206,11 +357,23 @@ func _physics_process(delta: float) -> void:
 			if forward_speed > 0.4:
 				brake = pedal_accel * MAX_BRAKE
 			else:
-				engine = -pedal_accel * MAX_ENGINE_FORCE * 0.7 * clampf((MAX_REVERSE + forward_speed) / 2.0, 0.0, 1.0)
+				var rpm_live := maxf(IDLE_RPM + 200.0 * pedal_accel, absf(forward_speed / WHEEL_RADIUS) * reverse_ratio * 60.0 / TAU)
+				if rpm_live < MAX_RPM:
+					engine = -pedal_accel * engine_torque * _torque_factor(rpm_live) * reverse_ratio * GEAR_EFF / WHEEL_RADIUS
 		if pedal_brake > 0.01:
 			brake = maxf(brake, pedal_brake * MAX_BRAKE)
 	else:
 		brake = pedal_brake * MAX_BRAKE
+
+	# Engine braking when the throttle is released and the bus is moving.
+	if (gear == "D" and not shifting) or gear == "R":
+		var eb_target := 0.0
+		if pedal_accel < 0.01 and absf(forward_speed) > 0.5:
+			eb_target = engine_torque * 0.11 * current_ratio() * GEAR_EFF / WHEEL_RADIUS
+		_engine_brake = lerpf(_engine_brake, eb_target, clampf(delta * 6.0, 0.0, 1.0))
+		if _engine_brake > 1.0:
+			brake = maxf(brake, _engine_brake * 0.035)
+
 	# Hold the bus when the pedals are released and it is almost stopped.
 	if pedal_accel < 0.01 and pedal_brake < 0.01 and absf(forward_speed) < 0.6:
 		brake = maxf(brake, 70.0)
@@ -220,10 +383,14 @@ func _physics_process(delta: float) -> void:
 	# Wheels: front steer, rear drive. Grip follows the real road surface.
 	var contact_surface := "dirt"
 	var any_contact := false
+	var total_wheels := 0
+	for w in wheels:
+		if w.use_as_traction:
+			total_wheels += 1
 	for i in wheels.size():
 		var w: VehicleWheel3D = wheels[i]
 		# Godot's raycast vehicle moves forward with a negative engine force.
-		w.engine_force = -engine if w.use_as_traction else 0.0
+		w.engine_force = (-engine / float(maxi(1, total_wheels))) if w.use_as_traction else 0.0
 		var wb := brake
 		if handbrake_input and i >= 2:
 			wb = maxf(wb, HANDBRAKE)
@@ -233,16 +400,29 @@ func _physics_process(delta: float) -> void:
 			var surf := "dirt"
 			if road_index != null:
 				surf = road_index.surface_at(w.global_position)
-			w.wheel_friction_slip = Geo.surface_grip(surf)
+			w.wheel_friction_slip = Geo.surface_grip(surf) * 6.0
 			if i == 0 or (not wheels[0].is_in_contact() and i == 1):
 				contact_surface = surf
 	current_surface = contact_surface
 
-	# Rolling resistance, air drag and a slight off-road drag.
+	# Engine rpm for the sound and the HUD: follows road speed in the gear,
+	# rises with the throttle while launching, and moves toward idle in N.
+	var rpm_target := IDLE_RPM + 200.0 * pedal_accel
+	if gear == "D" and not shifting and any_contact:
+		rpm_target = maxf(rpm_target, absf(forward_speed / WHEEL_RADIUS) * current_ratio() * 60.0 / TAU + 60.0 * pedal_accel)
+	elif gear == "R" and any_contact:
+		rpm_target = maxf(rpm_target, absf(forward_speed / WHEEL_RADIUS) * reverse_ratio * 60.0 / TAU + 60.0 * pedal_accel)
+	elif gear == "N":
+		rpm_target = IDLE_RPM + 1500.0 * pedal_accel
+	if shifting:
+		rpm_target = lerpf(rpm_target, IDLE_RPM + 500.0 * pedal_accel, 0.5)
+	bus_rpm = clampf(lerpf(bus_rpm, clampf(rpm_target, IDLE_RPM, MAX_RPM), clampf(delta * 7.0, 0.0, 1.0)), IDLE_RPM, MAX_RPM + 40.0)
+
+	# Rolling resistance and air drag.
 	if any_contact and absf(forward_speed) > 0.15:
 		var roll := Geo.surface_roll(current_surface)
-		apply_central_force(-fwd * signf(forward_speed) * roll * MASS * 9.8)
-	apply_central_force(-linear_velocity * maxf(absf(forward_speed), 1.0) * 0.4)
+		apply_central_force(-fwd * signf(forward_speed) * roll * _mass * 9.8)
+	apply_central_force(-linear_velocity * maxf(absf(forward_speed), 1.0) * AIR_DRAG)
 
 	# Weight transfer: lateral and forward acceleration in the bus frame make
 	# the body lean in turns and dive under braking (on the model, so the
