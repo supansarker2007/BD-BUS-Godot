@@ -2,6 +2,8 @@ extends "res://scripts/world_detail_base.gd"
 ## Building builder: fetches the real OSM building parts and builds walls,
 ## glass, lit windows and colliders around the bus.
 
+var _b_water_skips := 0
+
 
 func update(_delta: float, player_pos: Vector3, tile_key: String) -> void:
 	_pump()
@@ -124,11 +126,16 @@ func _build_buildings(center_pos: Vector3) -> void:
 	var lc := PackedColorArray()
 	var luv := PackedVector2Array()
 	var up := Vector3.UP
+	_b_water_skips = 0
 	for f in _b_features:
 		var t: Dictionary = f["t"] if f["t"] is Dictionary else {}
 		var g: Array = f["g"]
 		var cx: float = float(f["cx"])
 		var cz: float = float(f["cz"])
+		# Never place a building on a river, pond or wetland.
+		if WaterIndex.is_water(cx, cz):
+			_b_water_skips += 1
+			continue
 		# Skip buildings that are fully outside the current radius.
 		if float(f["maxx"]) < center_pos.x - BUILDING_RADIUS or float(f["minx"]) > center_pos.x + BUILDING_RADIUS:
 			continue
