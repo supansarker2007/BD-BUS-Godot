@@ -45,7 +45,12 @@ static func parse_meters(value) -> float:
 	return float(out)
 
 
-## Road width in metres, same rules as the web game.
+## Real lane width in metres: a standard 3.5 m lane fits a 2.5 m wide bus.
+const LANE_WIDTH := 3.5
+
+
+## Road width in metres from OSM: explicit width, else lane count x 3.5 m,
+## else the default lane count of the road class.
 static func road_width(tags: Dictionary) -> float:
 	var explicit := parse_meters(tags.get("width", null))
 	if is_nan(explicit):
@@ -55,26 +60,20 @@ static func road_width(tags: Dictionary) -> float:
 	var lanes := _to_int(tags.get("lanes", "0"))
 	if lanes <= 0:
 		lanes = _to_int(tags.get("lanes:forward", "0")) + _to_int(tags.get("lanes:backward", "0"))
-	lanes = clampi(lanes, 0, 8)
-	if lanes > 0:
-		return float(lanes) * 3.65
-	var kind := str(tags.get("highway", "unclassified"))
+	if lanes <= 0:
+		lanes = default_lanes(str(tags.get("highway", "unclassified")))
+	lanes = clampi(lanes, 1, 10)
+	return float(lanes) * LANE_WIDTH
+
+
+## Default lane count when OSM has no lanes tag.
+static func default_lanes(kind: String) -> int:
 	match kind:
 		"motorway":
-			return 14.6
-		"trunk", "primary":
-			return 7.3
-		"secondary":
-			return 6.2
-		"tertiary", "unclassified":
-			return 5.5
-		"residential":
-			return 4.5
-		"living_street", "road":
-			return 4.2
-		"service", "track":
-			return 3.2
-	return 4.2
+			return 4
+		"trunk", "trunk_link", "primary", "primary_link", "secondary", "secondary_link", "tertiary", "tertiary_link", "unclassified", "residential":
+			return 2
+	return 1
 
 
 static func _to_int(value) -> int:
