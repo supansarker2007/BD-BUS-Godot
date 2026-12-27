@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version name for this APK (for example 0.9.0)"
+        description: "Version name for this APK (for example 0.10.0)"
         required: false
-        default: "0.9.0"
+        default: "0.10.0"
       build_type:
         description: "Build type"
         type: choice
@@ -90,9 +90,9 @@ jobs:
           [resource]
           export/android/java_sdk_path = "${JAVA_HOME}"
           export/android/android_sdk_path = "${ANDROID_HOME}"
-          export/android/debug_keystore = "${KEYSTORE_PATH}"
-          export/android/debug_keystore_user = "${KEYSTORE_USER}"
-          export/android/debug_keystore_pass = "${KEYSTORE_PASS}"
+          export/android/editor_signing_keystore = "${KEYSTORE_PATH}"
+          export/android/editor_signing_keystore_user = "${KEYSTORE_USER}"
+          export/android/editor_signing_keystore_pass = "${KEYSTORE_PASS}"
           EOF
           {
             echo "GODOT_ANDROID_KEYSTORE_DEBUG_PATH=$KEYSTORE_PATH"
@@ -110,7 +110,7 @@ jobs:
 
       - name: Apply version and export APK
         env:
-          INPUT_VERSION: ${{ github.event.inputs.version || '0.9.0' }}
+          INPUT_VERSION: ${{ github.event.inputs.version || '0.10.0' }}
           INPUT_BUILD_TYPE: ${{ github.event.inputs.build_type || 'debug' }}
         run: |
           set -euo pipefail
