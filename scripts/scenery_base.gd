@@ -104,9 +104,13 @@ func set_night(f: float) -> void:
 
 func on_tiles_changed(keys: Array) -> void:
 	_tiles_loaded = keys.duplicate()
-	DirAccess.make_dir_recursive_absolute(CACHE_DIR + "/buildings")
-	DirAccess.make_dir_recursive_absolute(CACHE_DIR + "/landcover")
-	DirAccess.make_dir_recursive_absolute(CACHE_DIR + "/poi")
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(CACHE_DIR + "/buildings"))
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(CACHE_DIR + "/landcover"))
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(CACHE_DIR + "/poi"))
+	# Drop water polygons of tiles that are no longer loaded.
+	for wkey in WaterIndex.keys():
+		if not _tiles_loaded.has(wkey):
+			WaterIndex.remove_tile(str(wkey))
 	# Drop scenery for tiles that are no longer loaded.
 	for key in _scenery.keys():
 		if not _tiles_loaded.has(key):
@@ -140,7 +144,7 @@ func _pump() -> void:
 		_active += 1
 		var req := HTTPRequest.new()
 		req.timeout = 25.0
-		req.use_threads = true
+		req.use_threads = false
 		add_child(req)
 		req.request_completed.connect(_on_http_done.bind(req, item))
 		var err := req.request(item["url"])
@@ -221,6 +225,7 @@ func _on_land(text: String, key: String, rec: Dictionary) -> void:
 		var parsed = JSON.parse_string(text)
 		if parsed is Dictionary:
 			rec["land"] = parsed
+			_register_water(key, parsed)
 			_scenery_dirty = true
 
 
@@ -233,6 +238,40 @@ func _on_poi(text: String, key: String, rec: Dictionary) -> void:
 		if parsed is Array:
 			rec["poi"] = parsed
 			_scenery_dirty = true
+
+
+## Stores the water and wetland rings of one tile in the shared WaterIndex
+## so buildings are never placed on a river, pond or wetland.
+func _register_water(key: String, land: Dictionary) -> void:
+	var polys = land.get("p", [])
+	if not (polys is Array):
+		return
+	var rings: Array = []
+	for feature in polys:
+		if not (feature is Dictionary):
+			continue
+		var tags = feature.get("t", {})
+		if not (tags is Dictionary):
+			continue
+		var knd := _landcover_kind(tags)
+		if knd != "water" and knd != "wetland":
+			continue
+		var g = feature.get("g", [])
+		if not (g is Array) or g.size() < 8:
+			continue
+		var pts := PackedVector2Array()
+		var i := 0
+		while i + 1 < g.size():
+			var p := Geo.geo_to_world(float(g[i]), float(g[i + 1]))
+			i += 2
+			if pts.size() > 0 and absf(p.x - pts[pts.size() - 1].x) < 0.01 and absf(p.z - pts[pts.size() - 1].y) < 0.01:
+				continue
+			pts.append(Vector2(p.x, p.z))
+		if pts.size() >= 4 and pts[0].distance_to(pts[pts.size() - 1]) < 0.01:
+			pts.remove_at(pts.size() - 1)
+		if pts.size() >= 3:
+			rings.append(pts)
+	WaterIndex.set_tile(key, rings)
 
 
 func _landcover_kind(tags: Dictionary) -> String:
