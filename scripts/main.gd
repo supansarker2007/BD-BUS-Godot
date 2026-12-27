@@ -33,6 +33,11 @@ var _safe_pos := Vector3.ZERO
 var _safe_heading := 0.0
 var _safe_timer := 0.0
 var human_scale: Node3D = null
+var garage_ui: CanvasLayer = null
+var settings_ui: CanvasLayer = null
+var _ui_open := false
+var _last_wrecks := 0
+var _bus_tick := -1
 
 
 func _ready() -> void:
@@ -81,6 +86,19 @@ func _ready() -> void:
 	hud.set_bus_type(bus.bus_type_name)
 	_on_gear_cycled()
 
+	# Garage (pick a bus) and Settings screens.
+	garage_ui = preload("res://scripts/garage_ui.gd").new()
+	garage_ui.name = "GarageUI"
+	add_child(garage_ui)
+	garage_ui.bus_picked.connect(_on_bus_picked)
+	garage_ui.closed.connect(_on_overlay_closed)
+	hud.garage_requested.connect(_on_garage_requested)
+	settings_ui = preload("res://scripts/settings_ui.gd").new()
+	settings_ui.name = "SettingsUI"
+	add_child(settings_ui)
+	settings_ui.closed.connect(_on_overlay_closed)
+	hud.settings_requested.connect(_on_settings_requested)
+
 	# Procedural sound: engine, tyres, air brake, gear change, impact, city bed.
 	sound = preload("res://scripts/sound.gd").new()
 	sound.name = "Sound"
@@ -112,6 +130,60 @@ func _ready() -> void:
 	tile_manager.tile_replaced.connect(_on_tile_replaced)
 	tile_manager.tile_failed.connect(_on_tile_failed)
 	tile_manager.start()
+
+	# Apply saved settings now (quality preset, sound volumes, controls).
+	var sd = _sd()
+	if sd != null:
+		sd.changed.connect(_on_settings_changed)
+	_on_settings_changed()
+
+
+func _sd():
+	return get_node_or_null("/root/Settings")
+
+
+func _on_settings_changed() -> void:
+	var sd = _sd()
+	if sd != null:
+		sd.apply(self)
+
+
+func _on_garage_requested() -> void:
+	_ui_open = true
+	if hud != null:
+		hud.set_locked(true)
+	garage_ui.open(bus.BUS_TYPES, bus.bus_id)
+
+
+func _on_settings_requested() -> void:
+	_ui_open = true
+	if hud != null:
+		hud.set_locked(true)
+	settings_ui.open(_sd(), self)
+
+
+func _on_overlay_closed() -> void:
+	if garage_ui != null and garage_ui.visible:
+		return
+	if settings_ui != null and settings_ui.visible:
+		return
+	_ui_open = false
+	if hud != null:
+		hud.set_locked(false)
+
+
+func _on_bus_picked(id: String) -> void:
+	if bus.set_bus_by_id(id):
+		_bus_changed()
+	_on_overlay_closed()
+
+
+func _bus_changed() -> void:
+	if hud != null:
+		hud.set_bus_type(bus.bus_type_name)
+		hud.set_gear(bus.gear_label())
+	if route != null and route.has_method("set_bus_type"):
+		route.set_bus_type(bus.bus_type_name)
 
 
 func _on_manifest(manifest: Dictionary) -> void:
@@ -348,9 +420,16 @@ func _process(delta: float) -> void:
 		steer -= 1.0
 	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
 		steer += 1.0
+	var sd = _sd()
+	var steer_sens := 1.0
+	if sd != null:
+		steer_sens = float(sd.get_value("controls", "steering_sensitivity"))
+	if _ui_open:
+		throttle = 0.0
+		steer = 0.0
 	bus.input_throttle = clampf(throttle, -1.0, 1.0)
-	bus.input_steer = clampf(steer, -1.0, 1.0)
-	bus.handbrake_input = hud.handbrake_output or Input.is_key_pressed(KEY_SPACE)
+	bus.input_steer = clampf(steer * steer_sens, -1.0, 1.0)
+	bus.handbrake_input = (hud.handbrake_output or Input.is_key_pressed(KEY_SPACE)) and not _ui_open
 	bus.set_horn(hud.horn_output or Input.is_key_pressed(KEY_H))
 
 	# Keep a safe spot to put the bus back on its wheels if it rolls over.
@@ -370,6 +449,18 @@ func _process(delta: float) -> void:
 	scenery.update(bus_pos, _night)
 	street_detail.update(delta, bus_pos, _night)
 	route.update(delta, bus_pos, bus.speed_kmh, _night)
+	# Vibration setting: a short buzz when the bus hits a NPC vehicle.
+	if sd != null and bool(sd.get_value("controls", "vibration")) and traffic.wrecks_total != _last_wrecks:
+		Input.vibrate_handheld(55)
+	_last_wrecks = traffic.wrecks_total
+	# NPC engine sounds follow the "Traffic" volume slider.
+	if int(Time.get_ticks_msec() / 500) != _bus_tick:
+		_bus_tick = int(Time.get_ticks_msec() / 500)
+		if AudioServer.get_bus_index("Traffic") >= 0:
+			for ch in traffic.get_children():
+				var sp = ch.get_node_or_null("Sound")
+				if sp != null and sp.bus != "Traffic":
+					sp.bus = "Traffic"
 	if _manifest_ok:
 		var geo_now := Geo.world_to_lat_lon(bus_pos)
 		var key_now := Geo.tile_key(geo_now.x, geo_now.y, tile_manager.tile_degrees)
@@ -414,6 +505,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				_on_skip_requested()
 			KEY_M:
 				_on_bus_type_cycled()
+			KEY_F:
+				_on_garage_requested()
+			KEY_P:
+				_on_settings_requested()
 
 
 func _on_cycle_camera() -> void:
@@ -439,11 +534,7 @@ func _on_bus_type_cycled() -> void:
 	if bus == null:
 		return
 	bus.cycle_bus_type()
-	if hud != null:
-		hud.set_bus_type(bus.bus_type_name)
-		hud.set_gear(bus.gear_label())
-	if route != null and route.has_method("set_bus_type"):
-		route.set_bus_type(bus.bus_type_name)
+	_bus_changed()
 
 
 func _on_indicator_changed(side: int) -> void:
