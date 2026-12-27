@@ -1,0 +1,7 @@
+[gd_resource type="StandardMaterial3D" format=3]
+
+[resource]
+resource_name = "brtc_paint"
+albedo_color = Color(0.640, 0.100, 0.100, 1)
+metallic = 0.25
+roughness = 0.42
