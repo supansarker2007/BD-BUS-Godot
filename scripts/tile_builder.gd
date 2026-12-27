@@ -85,6 +85,9 @@ static func build(features: Array) -> Dictionary:
 			if profile.is_empty():
 				continue
 			pts = profile["pts"]
+			# Wide deck on tight ramp bends (Kuril Flyover): a 10.4 m bus fits.
+			half = RoadShape.tight_bend_half(pts, half)
+			profile["half"] = half
 			bridge_count += 1
 		else:
 			pts = RoadShape.ground_road(geometry)
