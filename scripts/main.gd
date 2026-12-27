@@ -77,6 +77,8 @@ func _ready() -> void:
 	hud.horn_changed.connect(_on_horn_changed)
 	hud.door_toggled.connect(_on_door_toggled)
 	hud.skip_requested.connect(_on_skip_requested)
+	hud.bus_type_cycled.connect(_on_bus_type_cycled)
+	hud.set_bus_type(bus.bus_type_name)
 	_on_gear_cycled()
 
 	# Procedural sound: engine, tyres, air brake, gear change, impact, city bed.
@@ -382,7 +384,7 @@ func _process(delta: float) -> void:
 	_hud_timer += delta
 	if _hud_timer >= 0.12:
 		_hud_timer = 0.0
-		hud.set_speed(bus.speed_kmh, bus.gear, Geo.surface_name(bus.current_surface))
+		hud.set_speed(bus.speed_kmh, bus.gear_label(), Geo.surface_name(bus.current_surface))
 		hud.set_route(route.nav_text(bus_pos), route.pax_text(), route.msg_text())
 
 	_stream_timer += delta
@@ -410,6 +412,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_on_door_toggled()
 			KEY_K:
 				_on_skip_requested()
+			KEY_M:
+				_on_bus_type_cycled()
 
 
 func _on_cycle_camera() -> void:
@@ -427,7 +431,19 @@ func _on_zoom(step: float) -> void:
 func _on_gear_cycled() -> void:
 	if bus != null:
 		bus.cycle_gear()
-		hud.set_gear(bus.gear)
+		hud.set_gear(bus.gear_label())
+
+
+## BUS button: switch to the next bus type (AC coach, company, local / city).
+func _on_bus_type_cycled() -> void:
+	if bus == null:
+		return
+	bus.cycle_bus_type()
+	if hud != null:
+		hud.set_bus_type(bus.bus_type_name)
+		hud.set_gear(bus.gear_label())
+	if route != null and route.has_method("set_bus_type"):
+		route.set_bus_type(bus.bus_type_name)
 
 
 func _on_indicator_changed(side: int) -> void:
