@@ -49,7 +49,8 @@ const GROUND_Y := 0.07
 
 ## Bus folders: res://buses/<id>/ holds the scene, look, materials and spec.
 ## The controller below is shared by all buses (physics, gears, horn).
-const BUS_IDS := ["hea", "hanif", "shyamoli", "ena", "sr", "eagle", "akota", "alhamra"]
+const BUS_IDS := ["hea", "hanif", "shyamoli", "ena", "sr", "eagle", "akota", "alhamra",
+	"shahfateh", "sakura", "deshtravels", "soudia", "greenline", "shohag", "bikash", "brtc"]
 ## Loaded from res://buses/<id>/spec.cfg (name, kind, top speed, seats, fare,
 ## horn, engine sound).
 var BUS_TYPES: Array = []
