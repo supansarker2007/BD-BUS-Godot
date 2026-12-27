@@ -1,0 +1,7 @@
+[gd_resource type="StandardMaterial3D" format=3]
+
+[resource]
+resource_name = "shahfateh_paint"
+albedo_color = Color(0.420, 0.060, 0.080, 1)
+metallic = 0.25
+roughness = 0.42
