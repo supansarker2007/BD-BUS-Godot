@@ -51,7 +51,8 @@ var _chime: AudioStreamPlayer
 var _bell: AudioStreamWAV
 var _cng: AudioStreamWAV
 
-var _v_gear := 0
+var _v_gear := 1
+var _prev_changes := 0
 var _prev_gear := "D"
 var _prev_handbrake := false
 var _prev_vel := Vector3.ZERO
@@ -64,6 +65,10 @@ var _started := false
 func setup(bus_node) -> void:
 	bus = bus_node
 	_prev_gear = str(bus.gear)
+	if bus.get("gear_change_count") != null:
+		_prev_changes = int(bus.gear_change_count)
+	if bus.get("gear_index") != null:
+		_v_gear = int(bus.gear_index)
 	_prev_pos = bus.global_position
 
 
@@ -130,41 +135,32 @@ func _process(delta: float) -> void:
 # ------------------------------------------------------------------ per frame
 
 func _update_engine(dt: float) -> void:
-	var kmh: float = bus.speed_kmh
+	# The bus gearbox gives the engine rpm for the current gear and speed;
+	# the engine note (pitch) follows that rpm and the load (throttle).
 	var throttle := clampf(bus.input_throttle, 0.0, 1.0)
-	var gear: String = bus.gear
 	var target_rpm := IDLE_RPM + 140.0 * throttle
-	var v_gear := 0
-	if gear == "D" and kmh > 1.5:
-		var lo := 0.0
-		var hi: float = float(D_SHIFT_KMH[0])
-		var gi := 0
-		for i in D_SHIFT_KMH.size():
-			if kmh >= float(D_SHIFT_KMH[i]):
-				lo = float(D_SHIFT_KMH[i])
-				gi = i + 1
-				hi = float(D_SHIFT_KMH[i + 1]) if i + 1 < D_SHIFT_KMH.size() else 88.0
-		v_gear = gi + 1
-		var frac := clampf((kmh - lo) / (hi - lo), 0.0, 1.0)
-		target_rpm = lerpf(1050.0, MAX_RPM, frac) + 180.0 * throttle * (1.0 - frac * 0.5)
-	elif gear == "R" and kmh > 0.5:
-		v_gear = 9
-		target_rpm = lerpf(900.0, 1900.0, clampf(kmh / 24.0, 0.0, 1.0)) + 150.0 * throttle
-	elif gear == "N":
-		target_rpm = IDLE_RPM + throttle * 1500.0
-	else:
-		# D at standstill: launch revs rise with the throttle.
-		target_rpm = IDLE_RPM + throttle * 1250.0
-	# Auto gearbox note: a small clunk when the note shifts up or down.
-	if v_gear != _v_gear and _v_gear > 0 and v_gear > 0 and v_gear != 9 and _v_gear != 9:
-		_play_gear(1.0 if v_gear < _v_gear else 0.75)
-	_v_gear = v_gear
-	var rate := 4.5 if target_rpm > engine_rpm else 3.0
+	if bus.get("bus_rpm") != null:
+		target_rpm = clampf(float(bus.bus_rpm), IDLE_RPM, MAX_RPM + 40.0)
+	var rate := 9.0 if target_rpm > engine_rpm else 6.0
 	engine_rpm = lerpf(engine_rpm, target_rpm, clampf(rate * dt, 0.0, 1.0))
 	var firing := engine_rpm * 0.05
 	_eng.pitch_scale = clampf(firing / ENG_BASE_HZ, 0.55, 2.6)
 	engine_load = clampf(throttle * 0.7 + (engine_rpm - IDLE_RPM) / (MAX_RPM - IDLE_RPM) * 0.5, 0.0, 1.0)
 	_eng.volume_db = lerpf(-15.0, -5.0, engine_load)
+	# A small clunk at every gear change (auto shift up / down, D-N-R).
+	var changes := 0
+	if bus.get("gear_change_count") != null:
+		changes = int(bus.gear_change_count)
+	if changes != _prev_changes:
+		_prev_changes = changes
+		var up := true
+		if bus.get("gear") != null and str(bus.gear) == "R":
+			up = false
+		elif bus.get("gear_index") != null and int(bus.gear_index) < _v_gear:
+			up = false
+		if bus.get("gear_index") != null:
+			_v_gear = int(bus.gear_index)
+		_play_gear(1.0 if up else 0.75)
 
 
 func _update_tyres(dt: float) -> void:
@@ -222,11 +218,6 @@ func _update_events(dt: float) -> void:
 		_impact_cool = IMPACT_COOLDOWN
 	_prev_vel = vel
 	_prev_pos = pos
-	# Gear change by the player (D / N / R button).
-	var gear_now: String = bus.gear
-	if gear_now != _prev_gear:
-		_prev_gear = gear_now
-		_play_gear(0.9)
 	# Air brake hiss when the handbrake is set or released.
 	var hb: bool = bus.handbrake_input
 	if hb != _prev_handbrake:
