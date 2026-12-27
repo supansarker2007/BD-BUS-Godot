@@ -1,9 +1,18 @@
 class_name TileBuilder
 extends "res://scripts/tile_builder_base.gd"
-## Turns the features of one OSM tile into a road mesh: one surface per road
-## surface type with a generated grain / patch texture (no image files), cheap
-## road markings, kerb stones, footpaths where the OSM data has them, and a few
-## dark wet-looking patches on paved roads.
+## Turns the features of one OSM tile into the 3D road mesh:
+## - lane-based widths (Geo.road_width: 3.5 m lanes) measured from OSM lanes,
+## - terrain-following heights with small real unevenness (RoadShape),
+## - rounded bends, markings, kerbs, footpaths, wet patches,
+## - bridges / flyovers with a drivable deck, ramps, barriers, pillars and
+##   styles for the big named bridges,
+## - one merged trimesh collider per tile for the drivable surface so the bus
+##   can drive on bumps, decks and ramps.
+
+const BRIDGE_COL := Color(0.72, 0.72, 0.69)
+const FLYOVER_COL := Color(0.78, 0.78, 0.75)
+const TRUSS_COL := Color(0.46, 0.52, 0.57)
+const PILLAR_COL := Color(0.62, 0.62, 0.60)
 
 
 static func build(features: Array) -> Dictionary:
@@ -18,11 +27,16 @@ static func build(features: Array) -> Dictionary:
 	var fc := PackedColorArray()
 	var pv := PackedVector3Array()
 	var pn := PackedVector3Array()
+	var bv := PackedVector3Array()
+	var bn := PackedVector3Array()
+	var bc := PackedColorArray()
 	var road_count := 0
 	var segment_count := 0
 	var kerb_count := 0
 	var foot_count := 0
 	var puddle_count := 0
+	var bridge_count := 0
+	var tri_count := 0
 
 	for feature in features:
 		if not (feature is Dictionary):
@@ -32,13 +46,14 @@ static func build(features: Array) -> Dictionary:
 			continue
 		var highway := str(tags.get("highway", ""))
 		if FOOT_CLASSES.has(highway):
-			# Separate footpath / pedestrian way from OSM.
 			var g2: Array = feature.get("geometry", [])
 			if g2.size() < 2:
 				continue
-			var fp := _polyline(g2, _elevation(tags))
+			var fp := RoadShape.subdivide(RoadShape.ground_pts(g2), 8.0, true)
 			if fp.size() < 2:
 				continue
+			for i in fp.size():
+				fp[i].y += 0.05
 			var fl: Array = _edge_lines(fp, 0.9)
 			var lf: PackedVector3Array = fl[0]
 			var rf: PackedVector3Array = fl[1]
@@ -58,10 +73,28 @@ static func build(features: Array) -> Dictionary:
 		road_count += 1
 		var surface := Geo.classify_surface(tags)
 		var half := Geo.road_width(tags) * 0.5
-		var y := _elevation(tags)
-		var pts := _polyline(geometry, y)
+		var drivable := DRIVABLE.has(highway)
+		var is_b := drivable and RoadShape.is_bridge(tags)
+		var pts := PackedVector3Array()
+		var profile := {}
+		if is_b:
+			var raw := RoadShape.smooth(RoadShape.ground_pts(geometry), 1)
+			if raw.size() < 2:
+				continue
+			profile = RoadShape.bridge_profile(raw, tags)
+			if profile.is_empty():
+				continue
+			pts = profile["pts"]
+			bridge_count += 1
+		else:
+			pts = RoadShape.ground_road(geometry)
 		if pts.size() < 2:
 			continue
+		# Small real unevenness: bumps and patched spots along the surface.
+		if drivable:
+			var hs := absi(hash("%s|%d|%d" % [highway, int(pts[0].x * 0.1), int(pts[0].z * 0.1)]))
+			for i in pts.size():
+				pts[i].y += RoadShape.surface_bump(pts[i].x, pts[i].z, hs)
 		var ribbon := _ribbon(pts, half)
 		var verts: PackedVector3Array = ribbon[0]
 		if verts.is_empty():
@@ -73,9 +106,13 @@ static func build(features: Array) -> Dictionary:
 		bucket["normals"].append_array(ribbon[1])
 		bucket["uvs"].append_array(ribbon[2])
 		segment_count += int(ribbon[3])
+		tri_count += verts.size() / 3
 
 		# Road markings: only on paved roads, never on tracks or mud.
+		# Centre markings only on major roads: keeps the mesh light.
 		var kind := _marking_kind(highway, surface, half)
+		if not MAJOR_ROADS.has(highway):
+			kind = 0
 		if kind >= 1:
 			_add_line(center_mark, pts, 0.0, 0.16, 0.03, 3.5, 5.5)
 			if kind >= 2 and half >= 3.2:
@@ -83,10 +120,15 @@ static func build(features: Array) -> Dictionary:
 				_add_line(edge_mark, pts, edge_off, 0.13, 0.03, 0.0, 0.0)
 				_add_line(edge_mark, pts, -edge_off, 0.13, 0.03, 0.0, 0.0)
 
+		if is_b:
+			# Bridge deck: barriers, pillars and a style from the OSM name.
+			_add_bridge(bv, bn, bc, pts, half, profile, tags)
+			continue
+
 		# Kerb stones on both sides of paved roads, footpaths from sidewalk tags.
 		var paved := surface == "asphalt" or surface == "concrete" or surface == "brick"
-		if paved and (MAJOR_ROADS.has(highway) or MINOR_ROADS.has(highway)):
-			_add_kerbs(kv, kn, kc, pts, half, y)
+		if paved and MAJOR_ROADS.has(highway):
+			_add_kerbs(kv, kn, kc, pts, half, 0.0)
 			kerb_count += 2 * (pts.size() - 1)
 			var sw := str(tags.get("sidewalk", "")).strip_edges().to_lower()
 			if sw == "both" or sw == "yes" or sw == "left" or sw == "right":
@@ -98,31 +140,38 @@ static func build(features: Array) -> Dictionary:
 				else:
 					sides = [-1.0]
 				for sd in sides:
-					_add_footpath(fv, fn, fc, pts, half, y, float(sd))
+					_add_footpath(fv, fn, fc, pts, half, 0.0, float(sd))
 					foot_count += pts.size() - 1
 
 		# Dark wet-looking patches on asphalt and concrete.
 		if (surface == "asphalt" or surface == "concrete") and puddle_count < 36:
-			puddle_count += _add_puddles(pv, pn, pts, half, y)
+			for i in range(0, pts.size() - 1, 4):
+				var a := pts[i]
+				var b := pts[i + 1]
+				var yy := a.y
+				puddle_count += _add_puddles(pv, pn, PackedVector3Array([a, b]), half, yy)
 
 	var root := Node3D.new()
 	root.name = "Tile"
 
 	var mesh := ArrayMesh.new()
 	var surface_index := 0
+	var all_tris := PackedVector3Array()
 	for surface in SURFACE_ORDER:
 		if not buckets.has(surface):
 			continue
 		var b: Dictionary = buckets[surface]
 		if b["verts"].is_empty():
 			continue
+		if not b["verts"].is_empty():
+			all_tris.append_array(b["verts"])
 		var arrays := []
 		arrays.resize(Mesh.ARRAY_MAX)
 		arrays[Mesh.ARRAY_VERTEX] = b["verts"]
 		arrays[Mesh.ARRAY_NORMAL] = b["normals"]
 		arrays[Mesh.ARRAY_TEX_UV] = b["uvs"]
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-		mesh.surface_set_material(surface_index, _surface_mat(surface))
+		mesh.surface_set_material(surface_index, _surface_mat(str(surface)))
 		surface_index += 1
 
 	var roads := MeshInstance3D.new()
@@ -131,6 +180,25 @@ static func build(features: Array) -> Dictionary:
 	roads.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(roads)
 
+	# One merged collider for the drivable surface (bumps, ramps and decks).
+	if not all_tris.is_empty():
+		var body := StaticBody3D.new()
+		body.name = "RoadCollider"
+		body.collision_layer = 1
+		body.collision_mask = 0
+		var cs := CollisionShape3D.new()
+		var shape := ConcavePolygonShape3D.new()
+		shape.backface_collision = true
+		shape.set_faces(all_tris)
+		cs.shape = shape
+		body.add_child(cs)
+		root.add_child(body)
+
+	if not bv.is_empty():
+		var br := _make_mesh(bv, bn, bc, PackedVector2Array(), _vc_material())
+		br.name = "BridgeParts"
+		br.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(br)
 	if not kv.is_empty():
 		var kerbs := _make_mesh(kv, kn, kc, PackedVector2Array(), _vc_material())
 		kerbs.name = "Kerbs"
@@ -159,4 +227,135 @@ static func build(features: Array) -> Dictionary:
 		marks.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		root.add_child(marks)
 
-	return {"node": root, "roads": road_count, "segments": segment_count, "kerbs": kerb_count, "footpaths": foot_count, "puddles": puddle_count}
+	return {"node": root, "roads": road_count, "segments": segment_count, "kerbs": kerb_count, "footpaths": foot_count, "puddles": puddle_count, "bridges": bridge_count, "triangles": tri_count, "collider_tris": all_tris.size() / 3}
+
+
+static func _bquad(v: PackedVector3Array, n: PackedVector3Array, c: PackedColorArray, p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, normal: Vector3, col: Color) -> void:
+	v.append(p0)
+	v.append(p1)
+	v.append(p2)
+	v.append(p0)
+	v.append(p2)
+	v.append(p3)
+	for k in 6:
+		n.append(normal)
+		c.append(col)
+
+
+static func _vbox(v: PackedVector3Array, n: PackedVector3Array, c: PackedColorArray, center: Vector3, sx: float, sy: float, sz: float, col: Color) -> void:
+	var x0 := center.x - sx * 0.5
+	var x1 := center.x + sx * 0.5
+	var y0 := center.y - sy * 0.5
+	var y1 := center.y + sy * 0.5
+	var z0 := center.z - sz * 0.5
+	var z1 := center.z + sz * 0.5
+	_bquad(v, n, c, Vector3(x0, y0, z1), Vector3(x0, y1, z1), Vector3(x1, y1, z1), Vector3(x1, y0, z1), Vector3(0, 0, 1), col)
+	_bquad(v, n, c, Vector3(x1, y0, z0), Vector3(x1, y1, z0), Vector3(x0, y1, z0), Vector3(x0, y0, z0), Vector3(0, 0, -1), col)
+	_bquad(v, n, c, Vector3(x1, y0, z1), Vector3(x1, y1, z1), Vector3(x1, y1, z0), Vector3(x1, y0, z0), Vector3(1, 0, 0), col)
+	_bquad(v, n, c, Vector3(x0, y0, z0), Vector3(x0, y1, z0), Vector3(x0, y1, z1), Vector3(x0, y0, z1), Vector3(-1, 0, 0), col)
+	_bquad(v, n, c, Vector3(x0, y1, z1), Vector3(x0, y1, z0), Vector3(x1, y1, z0), Vector3(x1, y1, z1), Vector3(0, 1, 0), col)
+
+
+## Adds the bridge deck extras: side barriers / railings, pillars to the
+## ground, a slab skirt under the deck, and truss posts for the big bridges.
+static func _add_bridge(bv: PackedVector3Array, bn: PackedVector3Array, bc: PackedColorArray, pts: PackedVector3Array, half: float, profile: Dictionary, tags: Dictionary) -> void:
+	var style := RoadShape.bridge_style(tags)
+	var rail_col := BRIDGE_COL
+	var rail_h := 0.85
+	if style == "flyover":
+		rail_col = FLYOVER_COL
+		rail_h = 1.0
+	elif style == "truss":
+		rail_col = TRUSS_COL
+		rail_h = 0.5
+	var lines: Array = _edge_lines(pts, half + 0.16)
+	var lside: PackedVector3Array = lines[0]
+	var rside: PackedVector3Array = lines[1]
+	var deck_from := float(profile["deck_from"])
+	var deck_to := float(profile["deck_to"])
+	var ramp := float(profile["ramp"])
+	var l2 := float(profile["length"]) + 2.0 * ramp
+	var dist := 0.0
+	var next_pillar := deck_from + 8.0
+	var next_post := deck_from
+	var up := Vector3.UP
+	for i in pts.size() - 1:
+		var a := pts[i]
+		var b := pts[i + 1]
+		var seg := Vector2(b.x - a.x, b.z - a.z).length()
+		if seg < 0.01:
+			continue
+		var mid := dist + seg * 0.5
+		var on_deck := mid >= deck_from and mid <= deck_to
+		# Low barrier on both sides along the ramp and the deck (a real wall
+		# the bus would hit; physics stays on the deck surface).
+		for side in 2:
+			var e0: Vector3 = lside[i] if side == 0 else rside[i]
+			var e1: Vector3 = lside[i + 1] if side == 0 else rside[i + 1]
+			var y_top := rail_h
+			if style == "truss":
+				y_top = 1.0
+			# inner face (toward the road), top, outer face
+			var dir := Vector3(b.x - a.x, 0.0, b.z - a.z)
+			var dl := dir.length()
+			if dl < 0.001:
+				continue
+			var nx := -dir.z / dl
+			var nz := dir.x / dl
+			var inw := Vector3(-nx, 0.0, -nz) if side == 0 else Vector3(nx, 0.0, nz)
+			var p0 := e0
+			var p1 := e1
+			var c2 := Color(rail_col.r * 0.9, rail_col.g * 0.9, rail_col.b * 0.9)
+			_bquad(bv, bn, bc, Vector3(p0.x, p0.y, p0.z), Vector3(p0.x, p0.y + y_top, p0.z), Vector3(p1.x, p1.y + y_top, p1.z), Vector3(p1.x, p1.y, p1.z), inw, rail_col)
+			_bquad(bv, bn, bc, Vector3(p0.x, p0.y + y_top, p0.z), Vector3(p0.x + nx * 0.35, p0.y + y_top, p0.z + nz * 0.35), Vector3(p1.x + nx * 0.35, p1.y + y_top, p1.z + nz * 0.35), Vector3(p1.x, p1.y + y_top, p1.z), up, c2)
+			if on_deck:
+				# slab skirt under the deck edge
+				_bquad(bv, bn, bc, Vector3(p0.x, p0.y - 0.85, p0.z), Vector3(p0.x, p0.y, p0.z), Vector3(p1.x, p1.y, p1.z), Vector3(p1.x, p1.y - 0.85, p1.z), inw, c2)
+		if on_deck and style == "truss":
+			# Steel truss: vertical posts and a top chord on both sides.
+			if dist >= next_post:
+				next_post = dist + 6.0
+				for side in 2:
+					var ep: Vector3 = lside[i] if side == 0 else rside[i]
+					_vbox(bv, bn, bc, ep + Vector3(0.0, 2.6, 0.0), 0.26, 4.2, 0.26, TRUSS_COL)
+			for side in 2:
+				var q0: Vector3 = lside[i] if side == 0 else rside[i]
+				var q1: Vector3 = lside[i + 1] if side == 0 else rside[i + 1]
+				var top0 := Vector3(q0.x, q0.y + 4.6, q0.z)
+				var top1 := Vector3(q1.x, q1.y + 4.6, q1.z)
+				var dl2 := Vector2(top1.x - top0.x, top1.z - top0.z).length()
+				if dl2 > 0.01:
+					var mx := (top0.x + top1.x) * 0.5
+					var mz := (top0.z + top1.z) * 0.5
+					var my := (top0.y + top1.y) * 0.5
+					var yaw := atan2(top1.x - top0.x, top1.z - top0.z)
+					_vbox_rot(bv, bn, bc, Vector3(mx, my, mz), 0.30, 0.42, dl2 + 0.2, yaw, TRUSS_COL)
+		# Concrete pillars down to the ground under the deck.
+		if on_deck and dist >= next_pillar:
+			next_pillar = dist + 22.0
+			var cx := (a.x + b.x) * 0.5
+			var cz := (a.z + b.z) * 0.5
+			var cy := (a.y + b.y) * 0.5 - 0.5
+			var gy := RoadShape.ground_y(cx, cz)
+			var ph := cy - gy
+			if ph > 0.6:
+				var pw := 1.0 if style != "flyover" else 1.15
+				_vbox(bv, bn, bc, Vector3(cx, gy + ph * 0.5, cz), pw, ph, pw, PILLAR_COL)
+		dist += seg
+
+
+static func _vbox_rot(v: PackedVector3Array, n: PackedVector3Array, c: PackedColorArray, center: Vector3, sx: float, sy: float, sz: float, yaw: float, col: Color) -> void:
+	var cs := cos(yaw)
+	var sn := sin(yaw)
+	var tmpv := PackedVector3Array()
+	var tmpn := PackedVector3Array()
+	var tmpc := PackedColorArray()
+	_vbox(tmpv, tmpn, tmpc, Vector3.ZERO, sx, sy, sz, col)
+	for i in tmpv.size():
+		var p := tmpv[i]
+		tmpv[i] = Vector3(center.x + p.x * cs + p.z * sn, center.y + p.y, center.z - p.x * sn + p.z * cs)
+		var nn := tmpn[i]
+		tmpn[i] = Vector3(nn.x * cs + nn.z * sn, nn.y, -nn.x * sn + nn.z * cs)
+	v.append_array(tmpv)
+	n.append_array(tmpn)
+	c.append_array(tmpc)
