@@ -217,3 +217,43 @@ static func bridge_profile(pts: PackedVector3Array, tags: Dictionary) -> Diction
 ## True when the point (x, z) lies on an elevated bridge deck of this profile.
 static func profile_height_at(profile: Dictionary, x: float, z: float) -> float:
 	return float(profile.get("rise", 0.0))
+
+
+## Deck half width for a bridge polyline. On tight bends (for example the
+## 1-lane Kuril Flyover ramps, radius about 15 m) the deck is made wider so
+## the 10.4 m bus can drive the ramp inside the deck, next to the barriers.
+## The road centre line and the real road position stay the same.
+## 10.4 m bus: 1.25 m half width, 5.2 m from centre to front bumper, 3.25
+## from centre to rear axle.
+const BUS_HALF_W := 1.25
+const BUS_FRONT := 5.2
+const BUS_REAR := 3.25
+const WIDEN_MAX_HALF := 3.9
+
+static func tight_bend_half(pts: PackedVector3Array, half: float) -> float:
+	var need := half
+	var n := pts.size()
+	if n < 3:
+		return need
+	for i in range(1, n - 1):
+		var a := pts[i - 1]
+		var b := pts[i]
+		var c := pts[i + 1]
+		var ab := Vector2(b.x - a.x, b.z - a.z).length()
+		var bc := Vector2(c.x - b.x, c.z - b.z).length()
+		var ca := Vector2(a.x - c.x, a.z - c.z).length()
+		if ab < 0.5 or bc < 0.5 or ca < 0.5:
+			continue
+		var area2 := absf((b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z))
+		if area2 < 0.001:
+			continue
+		var radius := ab * bc * ca / (2.0 * area2)
+		if radius > 80.0:
+			continue
+		# Front outer corner sweeps out by this much on the bend.
+		var outer := sqrt((radius + BUS_HALF_W) * (radius + BUS_HALF_W) + BUS_FRONT * BUS_FRONT) - radius
+		# Rear inner corner cuts in by this much.
+		var inner := maxf(0.0, BUS_HALF_W - (radius - sqrt(maxf(0.0, (radius - BUS_HALF_W) * (radius - BUS_HALF_W) + BUS_REAR * BUS_REAR))))
+		var req := maxf(outer, inner) + 0.35
+		need = maxf(need, req)
+	return minf(need, WIDEN_MAX_HALF)
