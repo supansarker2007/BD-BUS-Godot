@@ -10,6 +10,9 @@ const TILE_RADIUS := 1
 const STREAM_INTERVAL := 0.35
 const GROUND_Y := 0.07
 
+## Real 1.72 m human figure beside the start road for scale checks.
+const HUMAN_HEIGHT := 1.72
+
 var tile_manager: Node
 var cam: Camera3D
 var road_index: RefCounted
@@ -29,6 +32,7 @@ var _start_road_name := ""
 var _safe_pos := Vector3.ZERO
 var _safe_heading := 0.0
 var _safe_timer := 0.0
+var human_scale: Node3D = null
 
 
 func _ready() -> void:
@@ -103,6 +107,7 @@ func _ready() -> void:
 	add_child(tile_manager)
 	tile_manager.manifest_ready.connect(_on_manifest)
 	tile_manager.tile_ready.connect(_on_tile_ready)
+	tile_manager.tile_replaced.connect(_on_tile_replaced)
 	tile_manager.tile_failed.connect(_on_tile_failed)
 	tile_manager.start()
 
@@ -112,6 +117,7 @@ func _on_manifest(manifest: Dictionary) -> void:
 	world_detail.on_manifest(manifest)
 	_start_key = Geo.tile_key(START_LAT, START_LON, tile_manager.tile_degrees)
 	_update_streaming(true)
+	_refresh_status()
 
 
 func _update_streaming(force: bool) -> void:
@@ -161,18 +167,7 @@ func _on_tile_ready(key: String, features: Array) -> void:
 	_loading.erase(key)
 	if _loaded.has(key):
 		return
-	var built: Dictionary = TileBuilder.build(features)
-	var node: Node3D = built["node"]
-	node.name = "Tile_" + key
-	add_child(node)
-	road_index.add_tile(key, features)
-	traffic.add_tile(key, features)
-	street_detail.add_tile(key, features)
-	route.add_tile(key, features)
-	_loaded[key] = {"node": node, "roads": int(built["roads"]), "segments": int(built["segments"]), "iy": info["iy"], "ix": info["ix"]}
-	_road_total += int(built["roads"])
-	world_detail.on_tiles_changed(_loaded.keys())
-	scenery.on_tiles_changed(_loaded.keys())
+	_build_tile(key, features, info)
 	if key == _start_key and not _placed:
 		var start := _find_start_on_roads(features)
 		if not start.is_empty():
@@ -182,7 +177,89 @@ func _on_tile_ready(key: String, features: Array) -> void:
 			_start_road_name = str(start["name"])
 			_placed = true
 			cam.snap()
+			_spawn_human_scale(start["pos"], start["heading"])
 	_refresh_status()
+
+
+## A real map tile arrived after a bundled fallback tile: swap it in.
+func _on_tile_replaced(key: String, features: Array) -> void:
+	if _loaded.has(key):
+		var old: Dictionary = _loaded[key]
+		var info := {"iy": old["iy"], "ix": old["ix"]}
+		_road_total -= int(old["roads"])
+		road_index.remove_tile(key)
+		old["node"].queue_free()
+		_loaded.erase(key)
+		traffic.remove_tile(key)
+		street_detail.remove_tile(key)
+		route.remove_tile(key)
+		_build_tile(key, features, info)
+	_refresh_status()
+
+
+func _build_tile(key: String, features: Array, info: Dictionary) -> void:
+	var built: Dictionary = TileBuilder.build(features)
+	var node: Node3D = built["node"]
+	node.name = "Tile_" + key
+	add_child(node)
+	road_index.add_tile(key, features)
+	traffic.add_tile(key, features)
+	street_detail.add_tile(key, features)
+	route.add_tile(key, features)
+	_loaded[key] = {"node": node, "roads": int(built["roads"]), "segments": int(built["segments"]), "triangles": int(built.get("triangles", 0)), "bridges": int(built.get("bridges", 0)), "iy": info["iy"], "ix": info["ix"]}
+	_road_total += int(built["roads"])
+	world_detail.on_tiles_changed(_loaded.keys())
+	scenery.on_tiles_changed(_loaded.keys())
+
+
+func _spawn_human_scale(pos: Vector3, heading: float) -> void:
+	if human_scale != null:
+		return
+	var fwd := Vector3(-sin(heading), 0.0, -cos(heading))
+	var right := Vector3(fwd.z, 0.0, -fwd.x)
+	var p := pos + fwd * 3.0 + right * 4.2
+	p.y = RoadShape.ground_y(p.x, p.z)
+	var fig := Node3D.new()
+	fig.name = "HumanScale"
+	var skin := StandardMaterial3D.new()
+	skin.albedo_color = Color(0.80, 0.62, 0.48)
+	skin.roughness = 0.9
+	var cloth := StandardMaterial3D.new()
+	cloth.albedo_color = Color(0.16, 0.36, 0.60)
+	cloth.roughness = 0.9
+	var leg_h := 0.82
+	var body_h := 0.56
+	var head_r := 0.112
+	for sx in [-0.09, 0.09]:
+		var leg := MeshInstance3D.new()
+		var lm := CylinderMesh.new()
+		lm.top_radius = 0.075
+		lm.bottom_radius = 0.065
+		lm.height = leg_h
+		leg.mesh = lm
+		leg.material_override = cloth
+		leg.position = Vector3(float(sx), leg_h * 0.5, 0.0)
+		fig.add_child(leg)
+	var torso := MeshInstance3D.new()
+	var tm := CapsuleMesh.new()
+	tm.radius = 0.165
+	tm.height = body_h + 0.18
+	torso.mesh = tm
+	torso.material_override = cloth
+	torso.position = Vector3(0.0, leg_h + body_h * 0.5, 0.0)
+	fig.add_child(torso)
+	var head := MeshInstance3D.new()
+	var hm := SphereMesh.new()
+	hm.radius = head_r
+	hm.height = head_r * 2.0
+	head.mesh = hm
+	head.material_override = skin
+	head.position = Vector3(0.0, HUMAN_HEIGHT - head_r, 0.0)
+	fig.add_child(head)
+	fig.position = p
+	fig.rotation.y = heading + 0.6
+	add_child(fig)
+	human_scale = fig
 
 
 func _on_tile_failed(_key: String) -> void:
@@ -192,19 +269,20 @@ func _on_tile_failed(_key: String) -> void:
 
 func _refresh_status() -> void:
 	if not _manifest_ok:
+		hud.set_status("BD BUS · Loading map ... check internet connection")
 		return
-	if _loaded.is_empty() and _loading.is_empty():
-		hud.set_status("BD BUS · No map data yet. First launch needs internet.")
+	if _loaded.is_empty():
+		if not _loading.is_empty():
+			hud.set_status("BD BUS · Loading map tiles from the internet ...")
+		else:
+			hud.set_status("BD BUS · Map error: cannot load tiles. Check internet. Retrying ...")
 		return
 	var text := "BD BUS · Dhaka"
 	if _placed and _start_road_name != "":
 		text += " · " + _start_road_name
-	if _loaded.is_empty():
-		text += " · Loading road tiles ..."
-	else:
-		text += " · %d roads · %d tiles" % [_road_total, _loaded.size()]
-		if not _loading.is_empty():
-			text += " · loading %d" % _loading.size()
+	text += " · %d roads · %d tiles" % [_road_total, _loaded.size()]
+	if not _loading.is_empty():
+		text += " · loading %d" % _loading.size()
 	hud.set_status(text)
 
 
@@ -221,6 +299,8 @@ func _find_start_on_roads(features: Array) -> Dictionary:
 			continue
 		var highway := str(tags.get("highway", ""))
 		if not TileBuilder.DRIVABLE.has(highway):
+			continue
+		if RoadShape.is_bridge(tags):
 			continue
 		if str(tags.get("construction", "")).strip_edges() != "":
 			continue
@@ -393,7 +473,8 @@ func _build_ground() -> void:
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
 
-	# Physics floor for the bus wheels (just above the road mesh base).
+	# Safety floor under the bus wheels, just below the road surface. The road
+	# mesh itself (tile RoadCollider, trimesh) is the real driving surface.
 	var body := StaticBody3D.new()
 	body.name = "GroundBody"
 	body.collision_layer = 1
@@ -402,6 +483,6 @@ func _build_ground() -> void:
 	var plane_shape := WorldBoundaryShape3D.new()
 	plane_shape.plane = Plane(Vector3.UP, 0.0)
 	cs.shape = plane_shape
-	body.position = Vector3(0.0, GROUND_Y, 0.0)
+	body.position = Vector3(0.0, 0.0, 0.0)
 	body.add_child(cs)
 	add_child(body)
