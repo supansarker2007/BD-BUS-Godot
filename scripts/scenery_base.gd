@@ -52,6 +52,7 @@ var _tree_collider: StaticBody3D = null
 var _tree_shapes := 0
 var _shops_built := 0
 var _night := 0.0
+var _gfx_trees := 1
 
 var _m_land: StandardMaterial3D
 var _m_water: StandardMaterial3D
@@ -91,6 +92,14 @@ func _ready() -> void:
 	_m_sign.emission_enabled = true
 	_m_sign.emission = Color(1.0, 0.90, 0.66)
 	_m_sign.emission_energy_multiplier = 0.15
+
+
+## v0.14.0 preset: tree density (0 off, 1 few, 2 many).
+func set_gfx_preset(preset: int) -> void:
+	var n: int = [0, 1, 2, 2][clampi(preset, 0, 3)]
+	if n != _gfx_trees:
+		_gfx_trees = n
+		_scenery_dirty = true
 
 
 ## 0 = day, 1 = full night: shop signs and POI markers glow more.
@@ -179,7 +188,7 @@ func _gunzip(raw: PackedByteArray) -> String:
 		out = raw.decompress_dynamic(-1, FileAccess.COMPRESSION_GZIP)
 		if out.is_empty():
 			return ""
-	return out.get_string_from_utf8()
+	return raw.get_string_from_utf8() if out.is_empty() else out.get_string_from_utf8()
 
 
 func _stable_hash(text: String) -> int:
