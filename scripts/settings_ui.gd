@@ -43,6 +43,7 @@ func _ready() -> void:
 	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	list.add_theme_constant_override("separation", 6)
 	scroll.add_child(list)
+	# Row definitions: [section, key, label, kind, options]
 	_add_section(list, "VISUAL AND GRAPHICS")
 	_add_choice(list, "graphics", "quality", "Graphics Quality", SD.QUALITY_NAMES, true)
 	_add_choice(list, "graphics", "fps_limit", "FPS Limit", _fps_names(), false)
@@ -59,6 +60,7 @@ func _ready() -> void:
 	_add_section(list, "CONTROLS")
 	_add_slider(list, "controls", "steering_sensitivity", "Steering Sensitivity", 0.4, 2.0, false)
 	_add_choice(list, "controls", "button_layout", "Button Layout", ["Left / Right", "Swapped"], false)
+	_add_choice(list, "controls", "minimap_heading_up", "Minimap View", ["North up", "Heading up"], false)
 	_add_choice(list, "controls", "vibration", "Vibration", ["Off", "On"], false)
 	_add_slider(list, "controls", "camera_sensitivity", "Camera Sensitivity", 0.3, 2.5, false)
 	var buttons := HBoxContainer.new()
@@ -214,7 +216,7 @@ func refresh_rows() -> void:
 			var v: float = float(_sd.get_value(rec["section"], rec["key"]))
 			var s: HSlider = rec["slider"]
 			s.set_value_no_signal(v)
-			rec["value"].text = ("%d %%%" % int(round(v * 100.0))) if bool(rec["percent"]) else ("%.2f" % v)
+			rec["value"].text = ("%d %%" % int(round(v * 100.0))) if bool(rec["percent"]) else ("%.2f" % v)
 		else:
 			var cur = _sd.get_value(rec["section"], rec["key"])
 			var text := ""
