@@ -204,7 +204,7 @@ func _after_change(refresh: bool = true) -> void:
 	if _sd != null:
 		_sd.save_settings()
 	refresh_rows()
-		_sd.apply(_sd.get_meta("game", null))
+	_sd.apply(_sd.get_meta("game", null))
 
 
 func _on_defaults() -> void:
