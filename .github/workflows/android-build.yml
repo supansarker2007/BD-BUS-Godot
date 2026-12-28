@@ -86,6 +86,7 @@ jobs:
           echo "GODOT_BIN=$HOME/godot/godot" >> "$GITHUB_ENV"
           chmod +x "$HOME/godot/godot"
           test -f "$KEYSTORE_PATH"
+          # Headless Godot reads the Android SDK and JDK paths from editor settings.
           rm -rf "$HOME/.config/godot"
           mkdir -p "$HOME/.config/godot"
           cat > "$HOME/.config/godot/editor_settings-4.7.tres" <<EOF
@@ -119,116 +120,10 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${INPUT_VERSION#v}"
-          BUILD_TYPE="${INPUT_BUILD_TYPE}"
           # Version code: run number, but never below 80 (v0.12.0 uses 80).
           CODE="$GITHUB_RUN_NUMBER"
           if [ "$CODE" -lt 80 ]; then CODE=80; fi
-          python3 - "$VERSION" "$CODE" <<'PY'
-          import re, sys
-          version, code = sys.argv[1], sys.argv[2]
-          text = open("export_presets.cfg", encoding="utf-8").read()
-          text = re.sub(r'version/code=\d+', f'version/code={int(code)}', text)
-          text = re.sub(r'version/name="[^"]*"', f'version/name="{version}"', text)
-          open("export_presets.cfg", "w", encoding="utf-8").write(text)
-          PY
-          # A push to main builds BOTH debug and release APKs for the release.
-          # A manual run builds only the chosen build type.
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            BUILD_TYPES="$BUILD_TYPE"
-            TAG="v${VERSION}-${BUILD_TYPE}"
-            RELEASE_NAME="BD BUS (Godot) v${VERSION} ${BUILD_TYPE}"
-            ARTIFACT_NAME="BD-BUS-Godot-${VERSION}-${BUILD_TYPE}"
-            if [ "$BUILD_TYPE" = "debug" ]; then
-              PRERELEASE="true"
-            else
-              PRERELEASE="false"
-            fi
-          else
-            BUILD_TYPES="debug release"
-            TAG="v${VERSION}"
-            RELEASE_NAME="BD BUS (Godot) v${VERSION}"
-            ARTIFACT_NAME="BD-BUS-Godot-${VERSION}"
-            PRERELEASE="false"
-          fi
-          mkdir -p build
-          for bt in $BUILD_TYPES; do
-            out="build/BD-BUS-Godot-${VERSION}-${bt}.apk"
-            if [ "$bt" = "release" ]; then
-              "$GODOT_BIN" --headless --path . --export-release "Android" "$out"
-            else
-              "$GODOT_BIN" --headless --path . --export-debug "Android" "$out"
-            fi
-            test -f "$out"
-            # Align to 16 KB pages, even if the .so files are stored uncompressed,
-            # then re-sign with v1 + v2 + v3 signatures for all phones.
-            "$BUILD_TOOLS/zipalign" -f -p -P 16 4 "$out" "build/aligned.apk"
-            "$BUILD_TOOLS/apksigner" sign \
-              --ks "$KEYSTORE_PATH" --ks-key-alias "$KEYSTORE_USER" \
-              --ks-pass "pass:${KEYSTORE_PASS}" --key-pass "pass:${KEYSTORE_PASS}" \
-              --min-sdk-version 21 \
-              --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
-              --out "build/signed.apk" "build/aligned.apk"
-            mv "build/signed.apk" "$out"
-            rm -f "build/aligned.apk"
-            # Verify the signatures and the Android manifest of the APK.
-            "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$out"
-            "$BUILD_TOOLS/aapt2" dump badging "$out" > "build/badging-${bt}.txt"
-            grep -q "^package: name='com.supansarker.bdbusgodot'" "build/badging-${bt}.txt"
-            grep -q "^application-label:'BD BUS'" "build/badging-${bt}.txt"
-            grep -q "^application-icon" "build/badging-${bt}.txt"
-            grep -q "^launchable-activity" "build/badging-${bt}.txt"
-            echo "--- Manifest summary (${bt}) ---"
-            sed -n '1,14p' "build/badging-${bt}.txt"
-            ls -la "$out"
-          done
-          {
-            echo "VERSION=$VERSION"
-            echo "VERSION_CODE=$CODE"
-            echo "BUILD_TYPES=$BUILD_TYPES"
-            echo "TAG=$TAG"
-            echo "RELEASE_NAME=$RELEASE_NAME"
-            echo "ARTIFACT_NAME=$ARTIFACT_NAME"
-            echo "PRERELEASE=$PRERELEASE"
-          } >> "$GITHUB_ENV"
-
-      - name: Verify 16 KB page size support (hard check)
-        run: |
-          set -euo pipefail
-          for apk in build/*.apk; do
-            echo "--- 16 KB check: $apk ---"
-            # 1. Every arm64-v8a .so inside the APK must have ELF PT_LOAD p_align
-            #    of at least 0x4000 (16 KB) and a multiple of 16 KB.
-            python3 - "$apk" <<'PY'
-          import struct, sys, zipfile
-          apk = sys.argv[1]
-          z = zipfile.ZipFile(apk)
-          names = [n for n in z.namelist() if n.startswith("lib/arm64-v8a/") and n.endswith(".so")]
-          if not names:
-              sys.exit("FAIL %s: no lib/arm64-v8a/*.so found" % apk)
-          for n in names:
-              data = z.read(n)
-              if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2:
-                  sys.exit("FAIL %s: %s is not an ELF64 library" % (apk, n))
-              e_phoff = struct.unpack_from("<Q", data, 0x20)[0]
-              e_phentsize = struct.unpack_from("<H", data, 0x36)[0]
-              e_phnum = struct.unpack_from("<H", data, 0x38)[0]
-              aligns = []
-              for i in range(e_phnum):
-                  off = e_phoff + i * e_phentsize
-                  p_type = struct.unpack_from("<I", data, off)[0]
-                  if p_type == 1:  # PT_LOAD
-                      aligns.append(struct.unpack_from("<Q", data, off + 0x30)[0])
-              if not aligns:
-                  sys.exit("FAIL %s: %s has no PT_LOAD segment" % (apk, n))
-              for a in aligns:
-                  if a < 0x4000 or a % 0x4000 != 0:
-                      sys.exit("FAIL %s: %s has PT_LOAD p_align=0x%x (need >= 0x4000, multiple of 16 KB)" % (apk, n, a))
-              print("ELF16K OK %s LOAD p_align=%s" % (n, ", ".join("0x%x" % a for a in aligns)))
-          PY
-            # 2. Zip entry alignment: stored .so files must start on a 16 KB boundary.
-            "$BUILD_TOOLS/zipalign" -c -P 16 -v 4 "$apk"
-            echo "PAGE16K OK $apk"
-          done
+          bash .github/scripts/build_apk.sh "$VERSION" "$CODE"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
