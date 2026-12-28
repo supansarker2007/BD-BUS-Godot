@@ -1,16 +1,59 @@
 extends "res://scripts/world_detail_base.gd"
-## Building builder: fetches the real OSM building parts and builds walls,
-## glass, lit windows and colliders around the bus.
+## Building builder v0.14.0: real OSM footprints are matched to 24 Bangladeshi
+## building model types (residential, shop rows, tin shanties, glass towers,
+## mosques). Models are instanced with one MultiMesh per model type and LOD
+## per tile (CityKit), so 24 model types never become 24 draw calls per
+## building. Water polygons and the carriageway stay clear. Colliders are
+## coarse boxes around each nearby footprint, as in v0.13.0.
+
+const KIT := preload("res://scripts/city_kit.gd")
+const NEAR_LOD0 := 130.0
 
 var _b_water_skips := 0
+var _b_lod0 := 0
+var _b_lod1 := 0
+var _b_multimesh_draws := 0
+var _b_gfx_preset := 1
+var _b_lod_mode := 2
+var _b_building_dist := 190.0
+var _b_gfx_dirty := false
+var _b_last_stats: Dictionary = {}
 
 
-func update(_delta: float, player_pos: Vector3, tile_key: String) -> void:
+func _ready() -> void:
+	super._ready()
+	_apply_preset(1)
+
+
+## Called from Settings via main: select the effect level of a quality preset.
+func set_gfx_preset(preset: int) -> void:
+	preset = clampi(preset, 0, KIT.FX_PRESETS.size() - 1)
+	if preset == _b_gfx_preset:
+		return
+	_apply_preset(preset)
+
+
+func _apply_preset(preset: int) -> void:
+	_b_gfx_preset = preset
+	var p: Dictionary = KIT.FX_PRESETS[preset]
+	_b_lod_mode = int(p["building_lod"])
+	_b_building_dist = float(p["building_dist"])
+	_b_gfx_dirty = true
+	KIT.set_glow(1.0 if int(p["glow"]) > 0 else 0.6)
+	KIT.set_night(_night)
+
+
+func set_night(f: float) -> void:
+	super.set_night(f)
+	KIT.set_night(f)
+
+
+func update(delta: float, player_pos: Vector3, tile_key: String) -> void:
 	_pump()
 	if tile_key != "" and tile_key != _b_tile:
 		_start_buildings(tile_key, player_pos)
 	if _b_node != null and _b_pending <= 0:
-		var moved_b := _b_mesh_center.x == INF or Vector2(player_pos.x - _b_mesh_center.x, player_pos.z - _b_mesh_center.z).length() > BUILDING_REBUILD_MOVE
+		var moved_b := _b_gfx_dirty or _b_mesh_center.x == INF or Vector2(player_pos.x - _b_mesh_center.x, player_pos.z - _b_mesh_center.z).length() > BUILDING_REBUILD_MOVE
 		if moved_b:
 			_build_buildings(player_pos)
 
@@ -49,7 +92,6 @@ func _on_building_part(text: String, tile_key: String, _part: int) -> void:
 				var g = f.get("g", [])
 				if not (g is Array) or g.size() < 8:
 					continue
-				# Quick reject by first point before converting the whole ring.
 				var p0 := Geo.geo_to_world(float(g[0]), float(g[1]))
 				var qx := p0.x - _b_center.x
 				var qz := p0.z - _b_center.z
@@ -69,14 +111,10 @@ func _on_building_part(text: String, tile_key: String, _part: int) -> void:
 					sx += p.x
 					sz += p.z
 					n += 1
-					if p.x < minx:
-						minx = p.x
-					if p.x > maxx:
-						maxx = p.x
-					if p.z < minz:
-						minz = p.z
-					if p.z > maxz:
-						maxz = p.z
+					minx = minf(minx, p.x)
+					maxx = maxf(maxx, p.x)
+					minz = minf(minz, p.z)
+					maxz = maxf(maxz, p.z)
 				if n < 3:
 					continue
 				var cx := sx / float(n)
@@ -93,6 +131,45 @@ func _on_building_part(text: String, tile_key: String, _part: int) -> void:
 		_build_buildings(_b_center)
 
 
+## Oriented box around a footprint: {cx, cz, ux, uz, w, d}.
+func _obb(pts: Array, count: int) -> Dictionary:
+	var best_area := INF
+	var best := {}
+	for k in count:
+		var a: Vector3 = pts[k]
+		var b: Vector3 = pts[(k + 1) % count]
+		var ex := b.x - a.x
+		var ez := b.z - a.z
+		var el := sqrt(ex * ex + ez * ez)
+		if el < 0.5:
+			continue
+		var ux := ex / el
+		var uz := ez / el
+		var vx := -uz
+		var vz := ux
+		var min_u := INF
+		var max_u := -INF
+		var min_v := INF
+		var max_v := -INF
+		for m in count:
+			var p: Vector3 = pts[m]
+			var rx := p.x - a.x
+			var rz := p.z - a.z
+			var pu := rx * ux + rz * uz
+			var pv := rx * vx + rz * vz
+			min_u = minf(min_u, pu)
+			max_u = maxf(max_u, pu)
+			min_v = minf(min_v, pv)
+			max_v = maxf(max_v, pv)
+		var area := (max_u - min_u) * (max_v - min_v)
+		if area < best_area:
+			best_area = area
+			var cu := (min_u + max_u) * 0.5
+			var cv := (min_v + max_v) * 0.5
+			best = {"cx": a.x + ux * cu + vx * cv, "cz": a.z + uz * cu + vz * cv, "ux": ux, "uz": uz, "w": max_u - min_u, "d": max_v - min_v}
+	return best
+
+
 func _build_buildings(center_pos: Vector3) -> void:
 	if _b_node != null:
 		_b_node.queue_free()
@@ -101,45 +178,35 @@ func _build_buildings(center_pos: Vector3) -> void:
 		_b_collider.queue_free()
 		_b_collider = null
 	_b_mesh_center = center_pos
+	_b_gfx_dirty = false
 	_b_built_count = 0
 	_b_windows = 0
 	_b_lit = 0
 	_b_shapes = 0
-	# One static body with one coarse box shape per nearby building (bus blocks on it).
+	_b_lod0 = 0
+	_b_lod1 = 0
+	_b_multimesh_draws = 0
 	_b_collider = StaticBody3D.new()
 	_b_collider.name = "BuildingColliders"
 	_b_collider.collision_layer = 1
 	_b_collider.collision_mask = 0
 	add_child(_b_collider)
-	var sv := PackedVector3Array()
-	var sn := PackedVector3Array()
-	var sc := PackedColorArray()
-	var ov := PackedVector3Array()
-	var on := PackedVector3Array()
-	var oc := PackedColorArray()
-	var gv := PackedVector3Array()
-	var gn := PackedVector3Array()
-	var gc := PackedColorArray()
-	var guv := PackedVector2Array()
-	var lv := PackedVector3Array()
-	var ln := PackedVector3Array()
-	var lc := PackedColorArray()
-	var luv := PackedVector2Array()
-	var up := Vector3.UP
+	var buckets: Dictionary = {}
 	_b_water_skips = 0
 	for f in _b_features:
 		var t: Dictionary = f["t"] if f["t"] is Dictionary else {}
 		var g: Array = f["g"]
 		var cx: float = float(f["cx"])
 		var cz: float = float(f["cz"])
-		# Never place a building on a river, pond or wetland.
 		if WaterIndex.is_water(cx, cz):
 			_b_water_skips += 1
 			continue
-		# Skip buildings that are fully outside the current radius.
 		if float(f["maxx"]) < center_pos.x - BUILDING_RADIUS or float(f["minx"]) > center_pos.x + BUILDING_RADIUS:
 			continue
 		if float(f["maxz"]) < center_pos.z - BUILDING_RADIUS or float(f["minz"]) > center_pos.z + BUILDING_RADIUS:
+			continue
+		var dist := Vector2(cx - center_pos.x, cz - center_pos.z).length()
+		if dist > BUILDING_RADIUS:
 			continue
 		var pts: Array = []
 		var i := 0
@@ -147,9 +214,7 @@ func _build_buildings(center_pos: Vector3) -> void:
 			var p := Geo.geo_to_world(float(g[i]), float(g[i + 1]))
 			i += 2
 			pts.append(p)
-		if pts.size() < 3:
-			continue
-		if pts[0].x == pts[pts.size() - 1].x and pts[0].z == pts[pts.size() - 1].z:
+		if pts.size() >= 3 and pts[0].x == pts[pts.size() - 1].x and pts[0].z == pts[pts.size() - 1].z:
 			pts.pop_back()
 		var count := pts.size()
 		if count < 3:
@@ -162,122 +227,96 @@ func _build_buildings(center_pos: Vector3) -> void:
 		var area := absf(area2) * 0.5
 		if area < 9.0 or area > 60000.0:
 			continue
-		var ccw := area2 > 0.0
-		var height := _building_height(t)
-		var seed_text := "%d_%d_%d" % [int(cx * 2.0), int(cz * 2.0), count]
-		var facade := _facade_color(t, seed_text)
-		var explicit_facade := _tag_color(t.get("building:colour", t.get("colour", null)))
-		if explicit_facade.a > 0.0:
-			facade = explicit_facade
-		var roof := _roof_color(t, seed_text)
-		var explicit_roof := _tag_color(t.get("roof:colour", null))
-		if explicit_roof.a > 0.0:
-			roof = explicit_roof
-		var dist := Vector2(cx - center_pos.x, cz - center_pos.z).length()
-		if dist > BUILDING_RADIUS:
+		var obb := _obb(pts, count)
+		if obb.is_empty():
 			continue
-		var near := dist <= BUILDING_NEAR
+		var seed_text := "%d_%d_%d" % [int(cx * 2.0), int(cz * 2.0), count]
+		var model := KIT.pick_model(t, seed_text, area)
+		var spec: Dictionary = KIT.MODELS[model]
+		var height := _building_height(t)
+		var kind := str(spec["kind"])
+		if kind == "mosque":
+			height = maxf(height, 24.0)
+		elif kind == "tower":
+			height = maxf(height, 26.0)
+		elif kind == "shanty":
+			height = clampf(height, 2.6, 3.4)
+		elif kind == "shop_row":
+			height = clampf(height, 6.4, 9.6)
+		var model_h := float(int(spec["floors"])) * KIT.FLOOR_H
+		if kind == "mosque":
+			model_h = 26.0
+		var obb_w := maxf(4.0, float(obb["w"]))
+		var obb_d := maxf(4.0, float(obb["d"]))
+		var sx := obb_w / float(spec["w"])
+		var sz := obb_d / float(spec["d"])
+		var sy := height / model_h
+		var ux: float = float(obb["ux"])
+		var uz: float = float(obb["uz"])
+		var basis := Basis(Vector3(ux, 0.0, uz), Vector3(0.0, 1.0, 0.0), Vector3(-uz, 0.0, ux))
+		basis.x *= sx
+		basis.y *= sy
+		basis.z *= sz
+		var xform := Transform3D(basis, Vector3(float(obb["cx"]), 0.0, float(obb["cz"])))
+		var lod := KIT.LOD1
+		if _b_lod_mode >= 2 and dist <= minf(NEAR_LOD0, _b_building_dist):
+			lod = KIT.LOD0
+		var key := "%d_%d" % [model, lod]
+		if not buckets.has(key):
+			buckets[key] = {"model": model, "lod": lod, "xforms": []}
+		(buckets[key]["xforms"] as Array).append(xform)
+		if lod == KIT.LOD0:
+			_b_lod0 += 1
+			_b_windows += 8
+			_b_lit += 2
+		else:
+			_b_lod1 += 1
 		if dist <= COLLISION_RADIUS and _b_shapes < COLLISION_MAX:
 			_b_shapes += 1
-			_add_building_collider(pts, count, height)
-		var bottom_col := Color(facade.r * 0.76, facade.g * 0.76, facade.b * 0.76)
-		var top_col := Color(minf(1.0, facade.r * 1.04), minf(1.0, facade.g * 1.04), minf(1.0, facade.b * 1.04))
-		var roof_col := Color(roof.r, roof.g, roof.b)
-		# Door goes on the longest wall.
-		var door_wall := -1
-		var door_len := 0.0
-		if near and height >= 2.8:
-			for k in count:
-				var wa: Vector3 = pts[k]
-				var wb: Vector3 = pts[(k + 1) % count]
-				var wl := Vector2(wb.x - wa.x, wb.z - wa.z).length()
-				if wl > door_len:
-					door_len = wl
-					door_wall = k
-		for k in count:
-			var a: Vector3 = pts[k]
-			var b: Vector3 = pts[(k + 1) % count]
-			var dx := b.x - a.x
-			var dz := b.z - a.z
-			var wl := sqrt(dx * dx + dz * dz)
-			if wl < 0.4:
-				continue
-			var nx := (dz / wl) if ccw else (-dz / wl)
-			var nz := (-dx / wl) if ccw else (dx / wl)
-			var normal := Vector3(nx, 0.0, nz)
-			var a0 := Vector3(a.x, 0.0, a.z)
-			var b0 := Vector3(b.x, 0.0, b.z)
-			var a1 := Vector3(a.x, height, a.z)
-			var b1 := Vector3(b.x, height, b.z)
-			_quad(sv, sn, sc, a0, a1, b1, b0, normal, top_col)
-			# Vertical gradient: a darker quad at the base for depth.
-			var g0 := Vector3(a.x + nx * 0.03, 0.0, a.z + nz * 0.03)
-			var h0 := Vector3(b.x + nx * 0.03, 0.0, b.z + nz * 0.03)
-			var low := minf(1.1, height * 0.3)
-			var g1 := Vector3(a.x + nx * 0.03, low, a.z + nz * 0.03)
-			var h1 := Vector3(b.x + nx * 0.03, low, b.z + nz * 0.03)
-			_quad(sv, sn, sc, g0, g1, h1, h0, normal, bottom_col)
-			if not near:
-				continue
-			# Door.
-			if k == door_wall and wl >= 2.3:
-				var frame_col := Color(0.86, 0.84, 0.78)
-				var door_col := Color(0.30, 0.19, 0.11)
-				if _stable_hash(seed_text + "|d") % 3 == 0:
-					door_col = Color(0.10, 0.34, 0.40)
-				_opening(ov, on, oc, a, b, normal, 0.5, 1.12, 1.26, 2.24, 0.055, frame_col)
-				_opening(ov, on, oc, a, b, normal, 0.5, 1.06, 1.06, 2.08, 0.085, door_col)
-			# Windows (grid on each wall for the first floors near the ground).
-			if wl >= 2.0 and height >= 2.9:
-				var cols := clampi(int(round(wl / 2.9)), 1, 10)
-				var frame_w := Color(0.88, 0.86, 0.80)
-				for floor_i in 4:
-					var sill := 1.25 + float(floor_i) * 3.1
-					if sill + 1.3 > height - 0.15:
-						break
-					for col_i in cols:
-						var ct := (float(col_i) + 0.5) / float(cols)
-						if k == door_wall and absf(ct - 0.5) * wl < 0.95:
-							continue
-						var hsh := _stable_hash(seed_text + "|w%d_%d_%d" % [floor_i, col_i, k])
-						_opening(ov, on, oc, a, b, normal, ct, sill + 0.65, 1.08, 1.40, 0.055, frame_w)
-						if hsh % 100 < 24:
-							# Lit window: warm light, brighter at night.
-							var warm := 0.90 + float((hsh / 11) % 12) * 0.01
-							_opening_uv(lv, ln, lc, luv, a, b, normal, ct, sill + 0.65, 0.92, 1.24, 0.085, Color(1.0 * warm, 0.86 * warm, 0.58 * warm))
-							_b_lit += 1
-						else:
-							_opening_uv(gv, gn, gc, guv, a, b, normal, ct, sill + 0.65, 0.92, 1.24, 0.085, _glass_color(hsh))
-						_b_windows += 1
-		# Roof cap.
-		var poly := PackedVector2Array()
-		for k in count:
-			var p: Vector3 = pts[k]
-			poly.append(Vector2(p.x, p.z))
-		var idx := Geometry2D.triangulate_polygon(poly)
-		if idx.size() >= 3:
-			var t_i := 0
-			while t_i + 2 < idx.size():
-				var i0 := idx[t_i]
-				var i1 := idx[t_i + 1]
-				var i2 := idx[t_i + 2]
-				t_i += 3
-				if i0 < 0 or i1 < 0 or i2 < 0 or i0 >= count or i1 >= count or i2 >= count:
-					continue
-				var r0: Vector3 = pts[i0]
-				var r1: Vector3 = pts[i1]
-				var r2: Vector3 = pts[i2]
-				sv.append(Vector3(r0.x, height, r0.z))
-				sv.append(Vector3(r1.x, height, r1.z))
-				sv.append(Vector3(r2.x, height, r2.z))
-				for q in 3:
-					sn.append(up)
-					sc.append(roof_col)
+			var box_h := clampf(height, 2.6, COLLISION_MAX_HEIGHT)
+			var cs := CollisionShape3D.new()
+			var bs := BoxShape3D.new()
+			bs.size = Vector3(obb_w + 0.12, box_h, obb_d + 0.12)
+			cs.shape = bs
+			cs.position = Vector3(float(obb["cx"]), box_h * 0.5, float(obb["cz"]))
+			cs.rotation.y = atan2(-uz, ux)
+			_b_collider.add_child(cs)
 		_b_built_count += 1
 	_b_node = Node3D.new()
 	_b_node.name = "Buildings"
 	add_child(_b_node)
-	_add_mesh(_b_node, "Walls", sv, sn, sc, _m_solid)
-	_add_mesh(_b_node, "Openings", ov, on, oc, _m_open)
-	_add_mesh_uv(_b_node, "Glass", gv, gn, gc, guv, _m_glass)
-	_add_mesh_uv(_b_node, "LitWindows", lv, ln, lc, luv, _m_lit)
+	var cast := _b_lod_mode >= 2
+	for key in buckets:
+		var rec: Dictionary = buckets[key]
+		var model := int(rec["model"])
+		var lod := int(rec["lod"])
+		var xforms: Array = rec["xforms"]
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = KIT.mesh_for(model, lod)
+		mm.instance_count = xforms.size()
+		for i in xforms.size():
+			mm.set_instance_transform(i, xforms[i])
+		var mmi := MultiMeshInstance3D.new()
+		mmi.name = "%s_%s_L%d" % [str(KIT.MODELS[model]["id"]), str(KIT.MODELS[model]["kind"]), lod]
+		mmi.multimesh = mm
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if (cast and lod == KIT.LOD0) else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_b_node.add_child(mmi)
+		_b_multimesh_draws += KIT.draw_calls_per_instance(model, lod)
+	_b_last_stats = {
+		"preset": _b_gfx_preset,
+		"buildings": _b_built_count,
+		"lod0_instances": _b_lod0,
+		"lod1_instances": _b_lod1,
+		"multi_meshes": buckets.size(),
+		"building_draw_calls": _b_multimesh_draws,
+		"building_triangles": _b_tris(buckets),
+	}
+
+
+func _b_tris(buckets: Dictionary) -> int:
+	var total := 0
+	for key in buckets:
+		var rec: Dictionary = buckets[key]
+		total += int(KIT.triangle_count(int(rec["model"]), int(rec["lod"]))) * (rec["xforms"] as Array).size()
+	return total

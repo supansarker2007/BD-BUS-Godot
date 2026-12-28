@@ -48,6 +48,9 @@ var _tod_index := 0
 var _night := 0.0
 var _tod_shadow_ok := true
 var _fog_base := 0.00030
+var atmosphere: CanvasLayer = null
+var _ground_mat: ShaderMaterial = null
+var _gfx_preset := 0
 
 
 ## Cycles warm afternoon -> golden evening -> night.
@@ -102,6 +105,10 @@ func _apply_time_of_day(index: int) -> void:
 		l.visible = hl > 0.01
 	if bus != null and bus.model != null and bus.model._mat.has("headlight"):
 		bus.model._mat["headlight"].emission_energy_multiplier = 1.4 + 2.6 * hl
+	if atmosphere != null:
+		atmosphere.set_night(_night)
+	if street_detail != null and street_detail.has_method("set_night"):
+		street_detail.set_night(_night)
 
 
 ## Fog density multiplier from the graphics settings (view distance).
@@ -110,12 +117,43 @@ func _apply_fog(mul: float) -> void:
 		_env.fog_density = _fog_base * clampf(mul, 0.4, 2.0)
 
 
-## Quality settings hook: shadow on/off from the shadow preset.
+## Quality settings hook: shadows, glow, colour grade, fog and every v0.14.0
+## graphics effect switch (building LOD, trees, ground detail, reflections,
+## light shafts, vignette).
 func _on_quality_changed(rv: Dictionary) -> void:
 	if _env != null:
 		_env.set_meta("shadow_ok", bool(rv.get("shadow_on", true)))
 	if _sun != null:
 		_sun.shadow_enabled = _tod_shadow_ok and bool(rv.get("shadow_on", true))
+	var q := int(rv.get("quality", 1))
+	_gfx_preset = q
+	var glow := int(rv.get("glow", 0))
+	if _env != null:
+		# Engine glow (HDR bloom). On GL Compatibility this setting is stored
+		# and applied where the renderer supports it; the lamp halo and sun
+		# flare meshes below are the guaranteed cheap fallback.
+		_env.glow_enabled = glow > 0
+		_env.glow_intensity = 0.55 if glow > 0 else 0.0
+		_env.glow_bloom = 0.12
+		_env.glow_hdr_threshold = 1.15
+		_env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
+		_env.adjustment_enabled = int(rv.get("vignette", 0)) > 0
+		_env.adjustment_brightness = 1.02
+		_env.adjustment_contrast = 1.08
+		_env.adjustment_saturation = 1.12
+		_env.tonemap_exposure = 1.05
+	if atmosphere != null:
+		atmosphere.apply_gfx(rv, _night)
+	if _ground_mat != null:
+		_ground_mat.set_shader_parameter("detail_on", 1.0 if int(rv.get("ground_detail", 0)) > 0 else 0.0)
+	if world_detail != null and world_detail.has_method("set_gfx_preset"):
+		world_detail.set_gfx_preset(q)
+	if scenery != null and scenery.has_method("set_gfx_preset"):
+		scenery.set_gfx_preset(q)
+	if street_detail != null and street_detail.has_method("set_gfx_preset"):
+		street_detail.set_gfx_preset(q)
+	if bus != null and bus.model != null and bus.model.has_method("apply_gfx"):
+		bus.model.apply_gfx(rv)
 
 
 ## Two spot lights on the bus front for night driving (no shadows: cheap).
@@ -150,7 +188,7 @@ func _build_environment() -> void:
 	_sky_mat.ground_horizon_color = Color(0.94, 0.80, 0.62)
 	_sky_mat.sun_angle_max = 12.0
 	_sky_mat.sun_curve = 0.08
-sky.sky_material = _sky_mat
+	sky.sky_material = _sky_mat
 	_env.sky = sky
 	_env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	_env.ambient_light_color = Color(0.66, 0.67, 0.76)
@@ -174,4 +212,7 @@ sky.sky_material = _sky_mat
 	_sun.shadow_enabled = true
 	_sun.directional_shadow_max_distance = 190.0
 	_sun.shadow_bias = 0.04
+	# Soft shadow edge and an even light angle (real shadow direction comes
+	# from the time-of-day sun rotation).
+	_sun.shadow_blur = 1.6
 	add_child(_sun)
