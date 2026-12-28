@@ -51,6 +51,14 @@ func _ready() -> void:
 	_add_choice(list, "graphics", "shadow_quality", "Shadow Quality", SD.SHADOW_NAMES, false)
 	_add_choice(list, "graphics", "view_distance", "View Distance", SD.VIEW_NAMES, false)
 	_add_choice(list, "graphics", "anti_aliasing", "Anti-Aliasing", SD.AA_NAMES, false)
+	_add_choice(list, "graphics", "building_detail", "Building Detail", SD.FX_NAMES["building_detail"], false)
+	_add_choice(list, "graphics", "trees", "Trees and Bushes", SD.FX_NAMES["trees"], false)
+	_add_choice(list, "graphics", "ground_detail", "Ground Detail Texture", SD.FX_NAMES["ground_detail"], false)
+	_add_choice(list, "graphics", "reflections", "Bus Reflections", SD.FX_NAMES["reflections"], false)
+	_add_choice(list, "graphics", "glow", "Glow and Bloom", SD.FX_NAMES["glow"], false)
+	_add_choice(list, "graphics", "light_shafts", "Light Shafts", SD.FX_NAMES["light_shafts"], false)
+	_add_choice(list, "graphics", "vignette", "Vignette and Grade", SD.FX_NAMES["vignette"], false)
+	_add_choice(list, "graphics", "bus_pbr", "Bus Paint PBR", SD.FX_NAMES["bus_pbr"], false)
 	_add_section(list, "SOUND")
 	_add_slider(list, "sound", "master", "Master Volume", 0.0, 1.0, true)
 	_add_slider(list, "sound", "engine", "Engine Sound", 0.0, 1.0, true)
@@ -196,7 +204,7 @@ func _after_change(refresh: bool = true) -> void:
 	if _sd != null:
 		_sd.save_settings()
 	refresh_rows()
-	_sd.apply(_sd.get_meta("game", null))
+		_sd.apply(_sd.get_meta("game", null))
 
 
 func _on_defaults() -> void:
