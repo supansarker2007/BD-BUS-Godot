@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version name for this APK (for example 0.12.0)"
+        description: "Version name for this APK (for example 0.14.0)"
         required: false
-        default: "0.13.0"
+        default: "0.14.0"
       build_type:
         description: "Build type"
         type: choice
@@ -115,14 +115,14 @@ jobs:
 
       - name: Apply version and export APK
         env:
-          INPUT_VERSION: ${{ github.event.inputs.version || '0.13.0' }}
+          INPUT_VERSION: ${{ github.event.inputs.version || '0.14.0' }}
           INPUT_BUILD_TYPE: ${{ github.event.inputs.build_type || 'debug' }}
         run: |
           set -euo pipefail
           VERSION="${INPUT_VERSION#v}"
-          # Version code: run number, but never below 83 (v0.13.0 uses 83+).
+          # Version code: run number, but never below 91 (v0.14.0 uses 91+).
           CODE="$GITHUB_RUN_NUMBER"
-          if [ "$CODE" -lt 83 ]; then CODE=83; fi
+          if [ "$CODE" -lt 91 ]; then CODE=91; fi
           bash .github/scripts/build_apk.sh "$VERSION" "$CODE"
 
       - name: Upload APK artifact
@@ -143,7 +143,7 @@ jobs:
 
             Engine: Godot 4.7.2-stable. Android libs are 16 KB page aligned (checked at build time).
 
-            New in v0.13.0: GPS minimap on the dashboard (real OSM roads, 3 zoom levels, north-up or heading-up) and a full Bangladesh map screen with lazy real OSM tiles, city buttons, and START HERE to spawn on the nearest real road.
+            New in v0.14.0 (graphics pass): 24 Bangladeshi building model types instanced with MultiMesh and distance LOD, satellite-style ground with near detail texture, instanced roadside trees, PBR bus paint and glass, glow, sun flare, lamp halos and light shafts, colour grade and vignette, lit windows at night, and Low / Medium / High / Ultra graphics presets (Medium is the default for 45 fps on Snapdragon 6 Gen 3).
 
             Files in this release:
             - `BD-BUS-Godot-${{ env.VERSION }}-release.apk` (recommended for play, smaller and faster; available on push builds)
