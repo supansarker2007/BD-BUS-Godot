@@ -50,6 +50,7 @@ func _build_scenery(player_pos: Vector3) -> void:
 	var pois: Array = []
 	var shops: Array = []
 	var tree_count := 0
+	var max_trees := 0 if _gfx_trees <= 0 else (int(MAX_TREES * 0.45) if _gfx_trees == 1 else MAX_TREES)
 	for key in _tiles_loaded:
 		if not _scenery.has(key):
 			continue
@@ -145,7 +146,7 @@ func _build_scenery(player_pos: Vector3) -> void:
 			var trees = land.get("t", [])
 			if trees is Array:
 				for tree in trees:
-					if tree_count >= MAX_TREES:
+					if tree_count >= max_trees:
 						break
 					if not (tree is Dictionary):
 						continue
@@ -160,7 +161,7 @@ func _build_scenery(player_pos: Vector3) -> void:
 			var rows = land.get("tr", [])
 			if rows is Array:
 				for row in rows:
-					if tree_count >= MAX_TREES:
+					if tree_count >= max_trees:
 						break
 					if not (row is Array) or row.size() < 4:
 						continue
@@ -179,7 +180,7 @@ func _build_scenery(player_pos: Vector3) -> void:
 								else:
 									var steps := int(floor((seg_len - travelled) / 6.0)) + 1
 									var placed := 0
-									while placed < steps and tree_count < MAX_TREES:
+									while placed < steps and tree_count < max_trees:
 										var tpos := travelled + float(placed) * 6.0
 										var fx := prev.x + (rp.x - prev.x) * (tpos / seg_len)
 										var fz := prev.z + (rp.z - prev.z) * (tpos / seg_len)
