@@ -32,7 +32,7 @@ const ULTRA_FOG_MUL := 0.72
 const SECTIONS := {
 	"graphics": {"quality": 2, "fps_limit": 2, "resolution_scale": 4, "shadow_quality": 3, "view_distance": 2, "anti_aliasing": 2},
 	"sound": {"master": 0.85, "engine": 0.90, "environment": 0.80, "traffic": 0.80, "music": 0.50},
-	"controls": {"steering_sensitivity": 1.0, "button_layout": 0, "vibration": true, "camera_sensitivity": 1.0},
+	"controls": {"steering_sensitivity": 1.0, "button_layout": 0, "vibration": true, "camera_sensitivity": 1.0, "minimap_heading_up": 0},
 }
 
 var values: Dictionary = {}
@@ -121,6 +121,7 @@ func _sanitize() -> void:
 	c["button_layout"] = clampi(int(c["button_layout"]), 0, 1)
 	c["vibration"] = bool(c["vibration"])
 	c["camera_sensitivity"] = clampf(float(c["camera_sensitivity"]), 0.3, 2.5)
+	c["minimap_heading_up"] = clampi(int(c["minimap_heading_up"]), 0, 1)
 
 
 ## Render values the current settings ask for (what apply() will set).
