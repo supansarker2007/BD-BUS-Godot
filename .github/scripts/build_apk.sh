@@ -50,7 +50,7 @@ for bt in $BUILD_TYPES; do
   test -f "$out" || { echo "::error title=No APK produced (${bt})::$(tail -c 380 "$log" | tr '\n' '|')"; exit 1; }
   # Align to 16 KB pages, even if the .so files are stored uncompressed,
   # then re-sign with v1 + v2 + v3 signatures for all phones.
-  "$BUILD_TOOLS/zipalign" -f -p -P 16 4 "$out" "build/aligned.apk"
+  "$BUILD_TOOLS/zipalign" -f -P 16 4 "$out" "build/aligned.apk" >> build/zip.log 2>&1 || { echo "::error title=zipalign failed::$(tail -c 300 build/zip.log | tr '\n' '|')"; exit 1; }
   "$BUILD_TOOLS/apksigner" sign \
     --ks "$KEYSTORE_PATH" --ks-key-alias "$KEYSTORE_USER" \
     --ks-pass "pass:${KEYSTORE_PASS}" --key-pass "pass:${KEYSTORE_PASS}" \
