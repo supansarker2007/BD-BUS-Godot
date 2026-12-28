@@ -61,11 +61,10 @@ for bt in $BUILD_TYPES; do
   rm -f "build/aligned.apk"
   # Verify the signatures and the Android manifest of the APK.
   "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$out"
-  "$BUILD_TOOLS/aapt2" dump badging "$out" > "build/badging-${bt}.txt"
-  grep -q "^package: name='com.supansarker.bdbusgodot'" "build/badging-${bt}.txt"
-  grep -q "^application-label:'BD BUS'" "build/badging-${bt}.txt"
-  grep -q "^application-icon" "build/badging-${bt}.txt"
-  grep -q "^launchable-activity" "build/badging-${bt}.txt"
+  "$BUILD_TOOLS/aapt2" dump badging "$out" > "build/badging-${bt}.txt" 2> "build/badging-${bt}.err" || { echo "::error title=aapt2 failed::$(tail -c 300 build/badging-${bt}.err | tr '\n' '|')"; exit 1; }
+  for pat in "^package: name='com.supansarker.bdbusgodot'" "^application-label:'BD BUS'" "^application-icon" "^launchable-activity"; do
+    grep -q "$pat" "build/badging-${bt}.txt" || { echo "::error title=badging mismatch ($pat)::$(head -c 500 "build/badging-${bt}.txt" | tr '\n' '|') ERR: $(head -c 200 "build/badging-${bt}.err" | tr '\n' '|')"; exit 1; }
+  done
   echo "--- Manifest summary (${bt}) ---"
   sed -n '1,14p' "build/badging-${bt}.txt"
   ls -la "$out"
