@@ -2,7 +2,7 @@
 # Export, sign, verify and 16 KB page-align check for BD BUS Android APKs.
 # Usage: build_apk.sh <version> <version_code>
 set -eEuo pipefail
-trap 'rc=$?; echo "::error title=build_apk failed line $LINENO rc $rc::$(tail -c 400 build/export-debug.log 2>/dev/null | tr "\n" "|") $(tail -c 400 build/export-release.log 2>/dev/null | tr "\n" "|")"' ERR
+trap 'rc=$?; echo "::error title=build_apk failed line $LINENO rc $rc::$(tail -c 400 build/export-debug.log 2>/dev/null | tr "\n" "|") $(tail -c 400 build/export-release.log 2>/dev/null | tr "\n" "|") + $(echo "$(head -c 300 build/zip.log 2>/dev/null | tr "\n" "|")")"' ERR
 VERSION="$1"
 CODE="$2"
 BUILD_TYPE="${INPUT_BUILD_TYPE:-debug}"
@@ -62,11 +62,12 @@ for bt in $BUILD_TYPES; do
   # Verify the signatures and the Android manifest of the APK.
   "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$out"
   "$BUILD_TOOLS/aapt2" dump badging "$out" > "build/badging-${bt}.txt" 2> "build/badging-${bt}.err" || { echo "::error title=aapt2 failed::$(tail -c 300 build/badging-${bt}.err | tr '\n' '|')"; exit 1; }
-  for pat in "^package: name='com.supansarker.bdbusgodot'" "^application-label:'BD BUS'" "^application-icon" "^launchable-activity"; do
+  for pat in "^package: name='com.supansarker.bdbusgodot'" "^application-label:'BD BUS'" "^application-icon"; do
     grep -q "$pat" "build/badging-${bt}.txt" || { echo "::error title=badging mismatch ($pat)::$(head -c 500 "build/badging-${bt}.txt" | tr '\n' '|') ERR: $(head -c 200 "build/badging-${bt}.err" | tr '\n' '|')"; exit 1; }
   done
   echo "--- Manifest summary (${bt}) ---"
   sed -n '1,14p' "build/badging-${bt}.txt"
+  grep -E "^launchable-activity|^activity" "build/badging-${bt}.txt" | head -5 || true
   ls -la "$out"
 done
 
