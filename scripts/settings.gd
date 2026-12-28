@@ -29,8 +29,28 @@ const MSAA_VALUES := [0, 1, 2]
 const ULTRA_SHADOW_MUL := 1.30
 const ULTRA_FOG_MUL := 0.72
 
+## v0.14.0 graphics pass: effect level per quality preset (Low, Medium, High,
+## Ultra). Medium is the default: it keeps a 6 Gen 3 phone at 45 fps.
+const PRESET_FX := [
+	{"building_detail": 1, "trees": 0, "ground_detail": 0, "reflections": 0, "glow": 0, "light_shafts": 0, "vignette": 0, "bus_pbr": 0},
+	{"building_detail": 2, "trees": 1, "ground_detail": 1, "reflections": 1, "glow": 1, "light_shafts": 0, "vignette": 1, "bus_pbr": 1},
+	{"building_detail": 2, "trees": 2, "ground_detail": 1, "reflections": 1, "glow": 1, "light_shafts": 1, "vignette": 1, "bus_pbr": 1},
+	{"building_detail": 2, "trees": 2, "ground_detail": 1, "reflections": 1, "glow": 1, "light_shafts": 1, "vignette": 1, "bus_pbr": 1},
+]
+const FX_KEYS := ["building_detail", "trees", "ground_detail", "reflections", "glow", "light_shafts", "vignette", "bus_pbr"]
+const FX_NAMES := {
+	"building_detail": ["Simple", "Medium", "High"],
+	"trees": ["Off", "Few", "Many"],
+	"ground_detail": ["Off", "On"],
+	"reflections": ["Off", "On"],
+	"glow": ["Off", "On"],
+	"light_shafts": ["Off", "On"],
+	"vignette": ["Off", "On"],
+	"bus_pbr": ["Off", "On"],
+}
+
 const SECTIONS := {
-	"graphics": {"quality": 2, "fps_limit": 2, "resolution_scale": 4, "shadow_quality": 3, "view_distance": 2, "anti_aliasing": 2},
+	"graphics": {"quality": 1, "fps_limit": 2, "resolution_scale": 2, "shadow_quality": 2, "view_distance": 1, "anti_aliasing": 1, "building_detail": 2, "trees": 1, "ground_detail": 1, "reflections": 1, "glow": 1, "light_shafts": 0, "vignette": 1, "bus_pbr": 1},
 	"sound": {"master": 0.85, "engine": 0.90, "environment": 0.80, "traffic": 0.80, "music": 0.50},
 	"controls": {"steering_sensitivity": 1.0, "button_layout": 0, "vibration": true, "camera_sensitivity": 1.0, "minimap_heading_up": 0},
 }
@@ -103,6 +123,9 @@ func set_quality(index: int) -> void:
 	values["graphics"]["shadow_quality"] = int(p["shadow"])
 	values["graphics"]["view_distance"] = int(p["view"])
 	values["graphics"]["anti_aliasing"] = int(p["aa"])
+	var fx: Dictionary = PRESET_FX[q]
+	for k in FX_KEYS:
+		values["graphics"][k] = int(fx[k])
 	changed.emit()
 
 
@@ -114,6 +137,8 @@ func _sanitize() -> void:
 	g["shadow_quality"] = clampi(int(g["shadow_quality"]), 0, SHADOW_NAMES.size() - 1)
 	g["view_distance"] = clampi(int(g["view_distance"]), 0, VIEW_NAMES.size() - 1)
 	g["anti_aliasing"] = clampi(int(g["anti_aliasing"]), 0, AA_NAMES.size() - 1)
+	for k in FX_KEYS:
+		g[k] = clampi(int(g[k]), 0, (FX_NAMES[k] as Array).size() - 1)
 	for k in ["master", "engine", "environment", "traffic", "music"]:
 		values["sound"][k] = clampf(float(values["sound"][k]), 0.0, 1.0)
 	var c: Dictionary = values["controls"]
@@ -151,6 +176,14 @@ func render_values() -> Dictionary:
 		"cam_far": float(VIEW_FAR[vd]),
 		"fog_mul": fog_mul,
 		"quality": q,
+		"building_detail": int(g["building_detail"]),
+		"trees": int(g["trees"]),
+		"ground_detail": int(g["ground_detail"]),
+		"reflections": int(g["reflections"]),
+		"glow": int(g["glow"]),
+		"light_shafts": int(g["light_shafts"]),
+		"vignette": int(g["vignette"]),
+		"bus_pbr": int(g["bus_pbr"]),
 	}
 
 
