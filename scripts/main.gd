@@ -46,6 +46,9 @@ var _bus_tick := -1
 func _ready() -> void:
 	_build_environment()
 	_build_ground()
+	atmosphere = preload("res://scripts/atmosphere.gd").new()
+	atmosphere.name = "Atmosphere"
+	add_child(atmosphere)
 
 	road_index = preload("res://scripts/road_index.gd").new()
 	map_data = preload("res://scripts/map_data.gd").new()
@@ -146,6 +149,11 @@ func _ready() -> void:
 	# Apply saved settings now (quality preset, sound volumes, controls).
 	var sd = _sd()
 	if sd != null:
+		# Optional test hook: --preset=N runs the game with a quality preset
+		# without changing the saved settings (used by the headless smoke run).
+		for arg in OS.get_cmdline_user_args():
+			if str(arg).begins_with("--preset="):
+				sd.set_quality(int(str(arg).trim_prefix("--preset=")))
 		sd.changed.connect(_on_settings_changed)
 	_on_settings_changed()
 
@@ -528,6 +536,8 @@ func _process(delta: float) -> void:
 		var key_now := Geo.tile_key(geo_now.x, geo_now.y, tile_manager.tile_degrees)
 		world_detail.update(delta, bus_pos, key_now)
 
+	if atmosphere != null:
+		atmosphere.update_camera(cam, -_sun.global_transform.basis.z, _night)
 	# On-screen arrow to the next stop (every frame, smooth).
 	var fwd: Vector3 = -cam.global_transform.basis.z
 	fwd.y = 0.0
@@ -639,14 +649,18 @@ func _on_skip_requested() -> void:
 		route.skip_stop()
 
 
+## Ground: procedural satellite-style colouring for Bangladesh (green fields,
+## grey-brown city, water) using the same palette as the scenery landcover,
+## plus a tiled near-detail noise so the ground does not smear up close.
 func _build_ground() -> void:
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(70000.0, 70000.0)
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.27, 0.34, 0.20)
-	mat.roughness = 1.0
-	mat.metallic = 0.0
-	plane.material = mat
+	var sh := Shader.new()
+	sh.code = "shader_type spatial;\nuniform float detail_on = 1.0;\nuniform vec3 field_a : source_color = vec3(0.22, 0.34, 0.16);\nuniform vec3 field_b : source_color = vec3(0.36, 0.44, 0.20);\nuniform vec3 field_c : source_color = vec3(0.46, 0.42, 0.22);\nuniform vec3 city_col : source_color = vec3(0.40, 0.38, 0.34);\nuniform vec3 water_col : source_color = vec3(0.13, 0.36, 0.56);\nvarying vec3 wpos;\nfloat hash21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\nfloat vnoise(vec2 p) {\n\tvec2 i = floor(p);\n\tvec2 f = fract(p);\n\tf = f * f * (3.0 - 2.0 * f);\n\treturn mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x), mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);\n}\nvoid vertex() { wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }\nvoid fragment() {\n\tvec2 p = wpos.xz;\n\tfloat n1 = vnoise(p * 0.004);\n\tfloat n2 = vnoise(p * 0.013 + 7.0);\n\tfloat n3 = vnoise(p * 0.21 + 3.0);\n\tvec3 c = mix(field_a, field_b, smoothstep(0.33, 0.67, n1));\n\tc = mix(c, field_c, smoothstep(0.55, 0.82, n2) * 0.55);\n\tfloat strips = smoothstep(0.42, 0.50, abs(fract((p.x * 0.9 + p.y * 0.35) * 0.011 + n1 * 0.8) - 0.5));\n\tc = mix(c, c * 0.86, strips * 0.55);\n\tfloat city = smoothstep(0.60, 0.80, vnoise(p * 0.0022 + 19.0));\n\tc = mix(c, city_col * (0.88 + 0.24 * n3), city * 0.88);\n\tfloat w = smoothstep(0.80, 0.88, vnoise(p * 0.0035 + 41.0));\n\tc = mix(c, water_col, w * 0.80);\n\tif (detail_on > 0.5) {\n\t\tfloat d1 = vnoise(p * 2.3);\n\t\tfloat d2 = vnoise(p * 7.0 + 1.3);\n\t\tfloat near_fade = clamp(1.0 - length(wpos - CAMERA_POSITION_WORLD) * 0.016, 0.0, 1.0);\n\t\tc *= 0.88 + 0.24 * (d1 * 0.55 + d2 * 0.45) * near_fade;\n\t}\n\tALBEDO = c;\n\tROUGHNESS = mix(0.95, 0.22, w);\n\tMETALLIC = 0.0;\n\tSPECULAR = mix(0.15, 0.55, w);\n}\n"
+	_ground_mat = ShaderMaterial.new()
+	_ground_mat.shader = sh
+	_ground_mat.set_shader_parameter("detail_on", 1.0)
+	plane.material = _ground_mat
 	var mi := MeshInstance3D.new()
 	mi.name = "Ground"
 	mi.mesh = plane
