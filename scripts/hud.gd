@@ -12,6 +12,7 @@ signal skip_requested
 signal bus_type_cycled
 signal garage_requested
 signal settings_requested
+signal map_requested
 var steer_output := 0.0
 var throttle_output := 0.0
 var handbrake_output := false
@@ -45,6 +46,7 @@ var _msg_label: Label
 var _nav_arrow: Label
 var _door_on := false
 var _locked := false
+var minimap: Control = null
 func _ready() -> void:
 	layer = 10
 	_root = Control.new()
@@ -101,6 +103,7 @@ func _ready() -> void:
 	_add_button("skip", "SKIP", Color(0.36, 0.14, 0.10, 0.66), 18)
 	_add_button("garage", "GARAGE", Color(0.12, 0.26, 0.30, 0.70), 16)
 	_add_button("settings", "SET", Color(0.14, 0.20, 0.28, 0.70), 18)
+	_add_button("map", "MAP", Color(0.10, 0.24, 0.34, 0.72), 18)
 	_gear_button_label = null
 	for b in _buttons:
 		if b["id"] == "gear":
@@ -124,6 +127,8 @@ func set_time_name(time_name: String) -> void:
 		_time_label.text = time_name
 func set_locked(locked: bool) -> void:
 	_locked = locked
+	if minimap != null:
+		minimap.visible = not locked
 	if locked:
 		_touches.clear()
 		_refresh_outputs()
@@ -222,6 +227,16 @@ func _build_dashboard() -> void:
 	_surface_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_surface_label.text = "Asphalt"
 	_dash.add_child(_surface_label)
+func setup_minimap(map_data) -> void:
+	if minimap != null:
+		return
+	minimap = preload("res://scripts/minimap.gd").new()
+	minimap.name = "Minimap"
+	minimap.set_map_data(map_data)
+	_root.add_child(minimap)
+	_layout()
+
+
 func _process(delta: float) -> void:
 	if _arrow_left == null:
 		return
@@ -286,6 +301,7 @@ func _layout() -> void:
 		"door": Rect2(vp.x - m - 3.0 * small - 2.0 * g, bottom - small - g, small, small),
 		"garage": Rect2(vp.x - m - s * 4.80, m, s * 1.18, s * 0.48),
 		"settings": Rect2(vp.x - m - s * 6.05, m, s * 1.18, s * 0.48),
+		"map": Rect2(vp.x - m - s * 7.30, m, s * 1.18, s * 0.48),
 	}
 	# Button layout: 0 = normal, 1 = steering buttons swapped (left-handed).
 	var sd = get_node_or_null("/root/Settings")
@@ -338,6 +354,12 @@ func _layout() -> void:
 	_surface_label.add_theme_font_size_override("font_size", int(clampf(dh * 0.145, 10.0, 16.0)))
 	_attrib_label.position = Vector2(0, vp.y - 22)
 	_attrib_label.size = Vector2(vp.x, 18)
+	if minimap != null:
+		var mm := clampf(minf(vp.x, vp.y) * 0.24, 118.0, 176.0)
+		minimap.position = Vector2(m, bottom - g - mm)
+		minimap.size = Vector2(mm, mm)
+		minimap.set_screen_size(mm)
+		minimap.visible = not _locked
 func _button_at(pos: Vector2) -> String:
 	for b in _buttons:
 		var node: Panel = b["node"]
@@ -359,6 +381,10 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
 		var idx: int = event.index
 		if event.pressed:
+			if minimap != null and Rect2(minimap.position, minimap.size).has_point(event.position):
+				_touches[idx] = "minimap"
+				minimap.handle_tap(event.position - minimap.position)
+				return
 			var hit := _button_at(event.position)
 			if hit != "":
 				_touches[idx] = hit
@@ -410,6 +436,10 @@ func _input(event: InputEvent) -> void:
 						_set_button_pressed(hit, false)
 					"settings":
 						settings_requested.emit()
+						_touches.erase(idx)
+						_set_button_pressed(hit, false)
+					"map":
+						map_requested.emit()
 						_touches.erase(idx)
 						_set_button_pressed(hit, false)
 					_:
