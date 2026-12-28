@@ -35,6 +35,9 @@ var _safe_timer := 0.0
 var human_scale: Node3D = null
 var garage_ui: CanvasLayer = null
 var settings_ui: CanvasLayer = null
+var map_data: RefCounted = null
+var map_ui: CanvasLayer = null
+var _manifest: Dictionary = {}
 var _ui_open := false
 var _last_wrecks := 0
 var _bus_tick := -1
@@ -45,6 +48,7 @@ func _ready() -> void:
 	_build_ground()
 
 	road_index = preload("res://scripts/road_index.gd").new()
+	map_data = preload("res://scripts/map_data.gd").new()
 
 	traffic = preload("res://scripts/traffic.gd").new()
 	traffic.name = "Traffic"
@@ -84,6 +88,8 @@ func _ready() -> void:
 	hud.skip_requested.connect(_on_skip_requested)
 	hud.bus_type_cycled.connect(_on_bus_type_cycled)
 	hud.set_bus_type(bus.bus_type_name)
+	hud.setup_minimap(map_data)
+	hud.map_requested.connect(_on_map_requested)
 	_on_gear_cycled()
 
 	# Garage (pick a bus) and Settings screens.
@@ -98,6 +104,12 @@ func _ready() -> void:
 	add_child(settings_ui)
 	settings_ui.closed.connect(_on_overlay_closed)
 	hud.settings_requested.connect(_on_settings_requested)
+	# Full Bangladesh map screen.
+	map_ui = preload("res://scripts/map_ui.gd").new()
+	map_ui.name = "MapUI"
+	add_child(map_ui)
+	map_ui.closed.connect(_on_map_closed)
+	map_ui.start_here.connect(_on_start_here)
 
 	# Procedural sound: engine, tyres, air brake, gear change, impact, city bed.
 	sound = preload("res://scripts/sound.gd").new()
@@ -162,10 +174,42 @@ func _on_settings_requested() -> void:
 	settings_ui.open(_sd(), self)
 
 
+func _on_map_requested() -> void:
+	if map_ui == null or map_ui.visible:
+		return
+	_ui_open = true
+	if hud != null:
+		hud.set_locked(true)
+	map_ui.open(map_data, tile_manager, _manifest, bus.global_position, bus.rotation.y, _placed)
+
+
+func _on_map_closed() -> void:
+	if map_data != null:
+		map_data.prune(_loaded.keys())
+	if hud != null and hud.minimap != null:
+		hud.minimap.invalidate()
+	_on_overlay_closed()
+
+
+func _on_start_here(pos: Vector3, heading: float) -> void:
+	bus.place(pos, heading)
+	_safe_pos = pos
+	_safe_heading = heading
+	_placed = true
+	_start_road_name = ""
+	if cam != null:
+		cam.snap()
+	_current_tile = Vector2i(-9999, -9999)
+	_update_streaming(true)
+	_refresh_status()
+
+
 func _on_overlay_closed() -> void:
 	if garage_ui != null and garage_ui.visible:
 		return
 	if settings_ui != null and settings_ui.visible:
+		return
+	if map_ui != null and map_ui.visible:
 		return
 	_ui_open = false
 	if hud != null:
@@ -188,6 +232,11 @@ func _bus_changed() -> void:
 
 func _on_manifest(manifest: Dictionary) -> void:
 	_manifest_ok = true
+	_manifest = manifest
+	if map_data != null:
+		map_data.set_tile_degrees(tile_manager.tile_degrees)
+	if map_ui != null:
+		map_ui.set_manifest(manifest)
 	world_detail.on_manifest(manifest)
 	_start_key = Geo.tile_key(START_LAT, START_LON, tile_manager.tile_degrees)
 	_update_streaming(true)
@@ -237,6 +286,12 @@ func _update_streaming(force: bool) -> void:
 
 
 func _on_tile_ready(key: String, features: Array) -> void:
+	# A tile requested by the full map screen (not by 3D streaming): only store
+	# its real geometry for the map; the 3D world builds it later if needed.
+	if not _loading.has(key):
+		if not _loaded.has(key):
+			map_data.add_tile(key, features)
+		return
 	var info: Dictionary = _loading.get(key, {"iy": 0, "ix": 0})
 	_loading.erase(key)
 	if _loaded.has(key):
@@ -257,6 +312,9 @@ func _on_tile_ready(key: String, features: Array) -> void:
 
 ## A real map tile arrived after a bundled fallback tile: swap it in.
 func _on_tile_replaced(key: String, features: Array) -> void:
+	if not _loaded.has(key) and not _loading.has(key):
+		map_data.add_tile(key, features)
+		return
 	if _loaded.has(key):
 		var old: Dictionary = _loaded[key]
 		var info := {"iy": old["iy"], "ix": old["ix"]}
@@ -277,6 +335,7 @@ func _build_tile(key: String, features: Array, info: Dictionary) -> void:
 	node.name = "Tile_" + key
 	add_child(node)
 	road_index.add_tile(key, features)
+	map_data.add_tile(key, features)
 	traffic.add_tile(key, features)
 	street_detail.add_tile(key, features)
 	route.add_tile(key, features)
@@ -449,6 +508,9 @@ func _process(delta: float) -> void:
 	scenery.update(bus_pos, _night)
 	street_detail.update(delta, bus_pos, _night)
 	route.update(delta, bus_pos, bus.speed_kmh, _night)
+	# Dashboard GPS minimap: cheap check every frame, redraw only when needed.
+	if hud != null and hud.minimap != null:
+		hud.minimap.update(bus_pos, bus.rotation.y)
 	# Vibration setting: a short buzz when the bus hits a NPC vehicle.
 	if sd != null and bool(sd.get_value("controls", "vibration")) and traffic.wrecks_total != _last_wrecks:
 		Input.vibrate_handheld(55)
@@ -504,6 +566,18 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_K:
 				_on_skip_requested()
 			KEY_M:
+				if map_ui != null and map_ui.visible:
+					map_ui.close()
+				else:
+					_on_map_requested()
+			KEY_ESCAPE:
+				if map_ui != null and map_ui.visible:
+					map_ui.close()
+				elif garage_ui != null and garage_ui.visible:
+					garage_ui.close()
+				elif settings_ui != null and settings_ui.visible:
+					settings_ui.close()
+			KEY_J:
 				_on_bus_type_cycled()
 			KEY_F:
 				_on_garage_requested()
