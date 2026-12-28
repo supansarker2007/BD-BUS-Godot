@@ -37,6 +37,7 @@ func _col(key: String, fallback: Color) -> Color:
 
 func _make_materials() -> void:
 	_make_material("paint", _col("paint", Color(0.03, 0.40, 0.20)), 0.25, 0.42)
+	_apply_pbr()
 	_make_material("paint2", _col("paint2", Color(0.02, 0.25, 0.13)), 0.15, 0.55)
 	_make_material("roof", _col("roof", Color(0.88, 0.87, 0.82)), 0.10, 0.55)
 	_make_material("stripe1", _col("stripe1", Color(0.96, 0.78, 0.10)), 0.20, 0.45)
@@ -68,6 +69,44 @@ func _make_materials() -> void:
 	tl.emission = Color(0.9, 0.08, 0.05)
 	tl.emission_energy_multiplier = 0.9
 	_make_material("mirror", Color(0.90, 0.92, 0.95), 0.60, 0.05)
+
+
+## v0.14.0 paint and glass finish: painted panels get a metallic clearcoat
+## feel with sky reflections and a fresnel sheen; glass gets a sharper gloss.
+func _apply_pbr(on: bool = true) -> void:
+	var p: StandardMaterial3D = _mat.get("paint", null)
+	if p != null:
+		p.metallic = 0.62 if on else 0.25
+		p.roughness = 0.26 if on else 0.42
+		p.clearcoat_enabled = on
+		p.clearcoat = 0.75 if on else 0.0
+		p.clearcoat_roughness = 0.10
+		p.rim_enabled = on
+		p.rim = 0.38 if on else 0.0
+		p.rim_tint = 0.65
+		p.metallic_specular = 0.62
+	var g: StandardMaterial3D = _mat.get("glass", null)
+	if g != null:
+		g.roughness = 0.04 if on else 0.06
+		g.metallic = 0.25 if on else 0.05
+		g.metallic_specular = 0.75
+	var c: StandardMaterial3D = _mat.get("chrome", null)
+	if c != null:
+		c.roughness = 0.14 if on else 0.22
+		c.metallic = 0.92 if on else 0.85
+
+
+## Called from the graphics preset: switches the PBR finish and paint sheen.
+func apply_gfx(rv: Dictionary) -> void:
+	var on := int(rv.get("bus_pbr", 0)) > 0
+	_apply_pbr(on)
+	var refl := int(rv.get("reflections", 0)) > 0
+	var p: StandardMaterial3D = _mat.get("paint", null)
+	if p != null:
+		# Reflections are on only for the bus paint and glass: a sky reflection
+		# look on the metallic paint, switched from the preset.
+		p.metallic = 0.62 if (on and refl) else (0.25 if not on else 0.45)
+		p.rim = 0.42 if (on and refl) else (0.0 if not on else 0.2)
 
 
 ## Each bus folder has its own paint material file next to look.gd.
