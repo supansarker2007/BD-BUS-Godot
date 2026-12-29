@@ -1,16 +1,6 @@
 extends VehicleBody3D
-## v0.15.0 NPC vehicle body: a real VehicleBody3D with raycast wheels
-## (VehicleWheel3D) using the same shared physics file as the 16 buses
-## (scripts/vehicle_physics.gd): mass, engine torque curve, automatic gearbox,
-## brakes, steering limits at speed, tyre grip from the real OSM surface and
-## weight transfer / body roll on the visual model. The traffic code drives it
-## along its lane; it never moves without wheel contact forces.
-
 const VP := preload("res://scripts/vehicle_physics.gd")
 const Models := preload("res://scripts/traffic_models.gd")
-
-## Per-kind physics: peak torque (Nm), max rpm, gears, top speed, steering
-## limits, suspension rest length, body height.
 const CFG := {
 	"car": {"torque": 320.0, "rpm": 5200.0, "gears": 5, "top_kmh": 95.0, "steer_low": 0.60, "steer_high": 0.10, "rest": 0.20, "height": 1.45, "stiff": 34.0},
 	"minibus": {"torque": 760.0, "rpm": 3200.0, "gears": 5, "top_kmh": 75.0, "steer_low": 0.52, "steer_high": 0.09, "rest": 0.24, "height": 2.35, "stiff": 30.0},
@@ -19,7 +9,6 @@ const CFG := {
 	"motorcycle": {"torque": 105.0, "rpm": 7000.0, "gears": 5, "top_kmh": 90.0, "steer_low": 0.56, "steer_high": 0.12, "rest": 0.14, "height": 1.65, "stiff": 32.0},
 	"rickshaw": {"torque": 48.0, "rpm": 1800.0, "gears": 3, "top_kmh": 22.0, "steer_low": 0.58, "steer_high": 0.30, "rest": 0.16, "height": 2.00, "stiff": 26.0},
 }
-
 var kind := ""
 var visual: Node3D = null
 var npc_wheels: Array = []
@@ -43,8 +32,6 @@ var _lat := 0.0
 var _long := 0.0
 var _brake_now := 0.0
 var built := false
-
-
 func build(kind_name: String) -> void:
 	kind = kind_name
 	var spec: Dictionary = Models.SPEC[kind]
@@ -78,12 +65,9 @@ func build(kind_name: String) -> void:
 		if str(ch.name).begins_with("Wheel"):
 			visual_wheels.append(ch)
 	built = true
-
-
-## Put the body at a world position and yaw, standing still.
 func place_body(pos: Vector3, yaw: float) -> void:
 	freeze = false
-	global_transform = Transform3D(Basis(Vector3.UP, yaw), Vector3(pos.x, pos.y + 0.04, pos.z))
+	global_transform = Transform3D(Basis(Vector3.UP, yaw), Vector3(pos.x, pos.y + 0.35, pos.z))
 	linear_velocity = Vector3.ZERO
 	angular_velocity = Vector3.ZERO
 	_last_vel = Vector3.ZERO
@@ -96,25 +80,18 @@ func place_body(pos: Vector3, yaw: float) -> void:
 		var ww: VehicleWheel3D = w
 		ww.engine_force = 0.0
 		ww.brake = 0.0
-
-
-## Forward speed in m/s (body forward is -Z).
 func forward_speed() -> float:
 	return linear_velocity.dot(-global_transform.basis.z)
-
-
 func forward_2d() -> Vector2:
 	var f: Vector3 = -global_transform.basis.z
-	return Vector2(f.x, f.z).normalized()
-
-
-## One physics-drive step: steer_cmd -1..1 (left/right), throttle 0..1,
-## brake 0..1, surf = real OSM surface class under the wheels.
+	var v := Vector2(f.x, f.z)
+	if v.length() < 0.0001:
+		return Vector2(0.0, -1.0)
+	return v.normalized()
 func drive(delta: float, steer_cmd: float, throttle: float, brake: float, surf: String, handbrake: bool = false) -> void:
 	surface = surf
 	var fw := forward_speed()
 	var speed := absf(fw)
-	# Automatic gearbox from road speed (same ratios as the bus gearbox).
 	var ratio: float = float(gear_ratios[clampi(gear_index, 1, gear_ratios.size()) - 1])
 	var rpm_now := speed / maxf(0.05, wheel_r) * ratio * 60.0 / TAU
 	if rpm_now > max_rpm * 0.86 and gear_index < gear_ratios.size():
@@ -124,10 +101,8 @@ func drive(delta: float, steer_cmd: float, throttle: float, brake: float, surf: 
 		gear_index -= 1
 		ratio = float(gear_ratios[gear_index - 1])
 	rpm = clampf(lerpf(rpm, maxf(900.0, rpm_now), clampf(delta * 8.0, 0.0, 1.0)), 700.0, max_rpm + 40.0)
-	# Speed-limited steering.
 	var lim := VP.steer_limit(speed, steer_low, steer_high, 22.0)
 	steering = move_toward(steering, -clampf(steer_cmd, -1.0, 1.0) * lim, 3.0 * delta)
-	# Engine force from the torque curve, split over the driven wheels.
 	var drive_n := 0
 	for w in npc_wheels:
 		if (w as VehicleWheel3D).use_as_traction:
@@ -139,7 +114,6 @@ func drive(delta: float, steer_cmd: float, throttle: float, brake: float, surf: 
 		force = VP.drive_force(throttle, peak_torque, rpm_live, ratio, wheel_r, 900.0, max_rpm)
 	var brake_force := clampf(brake, 0.0, 1.0) * 4200.0
 	if throttle < 0.02 and speed > 0.4 and fw > 0.0:
-		# Engine braking and rolling drag when coasting.
 		brake_force = maxf(brake_force, (40.0 + mass_kg * 0.35) * clampf(speed, 0.0, 4.0) / 4.0)
 	if handbrake:
 		brake_force = maxf(brake_force, 6000.0)
@@ -150,7 +124,6 @@ func drive(delta: float, steer_cmd: float, throttle: float, brake: float, surf: 
 		ww.wheel_friction_slip = grip
 		ww.engine_force = (-force / float(drive_n)) if ww.use_as_traction else 0.0
 		ww.brake = brake_force
-	# Weight transfer and body roll on the visual model.
 	var acc := (linear_velocity - _last_vel) / maxf(delta, 0.001)
 	_last_vel = linear_velocity
 	var lv: Vector3 = global_transform.basis.inverse() * Vector3(acc.x, 0.0, acc.z)
@@ -161,12 +134,9 @@ func drive(delta: float, steer_cmd: float, throttle: float, brake: float, surf: 
 	if visual != null:
 		visual.rotation.x = ang.x
 		visual.rotation.z = ang.y
-	# Visual wheel spin.
 	wheel_spin = fmod(wheel_spin - fw * delta / maxf(0.05, wheel_r), TAU)
 	for vw in visual_wheels:
 		var node: Node3D = vw
 		node.rotation.x = wheel_spin
-
-
 func brake_now() -> float:
 	return _brake_now
