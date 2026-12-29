@@ -1,5 +1,6 @@
 extends VehicleBody3D
 const WHEEL_RADIUS := 0.52
+const KMH_PER_MS := 3.6
 const WHEEL_CIRC := TAU * WHEEL_RADIUS
 const WHEEL_REST := 0.42
 const SUSP_STIFF := 24.0
@@ -205,11 +206,8 @@ func set_bus_type(index: int) -> void:
 	_mass = float(t["mass"])
 	if is_inside_tree():
 		mass = _mass
-	var top_ratio := (MAX_RPM * TAU / 60.0) / (top_speed_ms / WHEEL_RADIUS)
-	gear_ratios = []
-	for i in 6:
-		gear_ratios.append(top_ratio * pow(GEAR_SPREAD, float(5 - i)))
-	reverse_ratio = (MAX_RPM * TAU / 60.0) / ((REVERSE_TOP_KMH / 3.6) / WHEEL_RADIUS)
+	gear_ratios = VP.gear_ratios(top_speed_ms, WHEEL_RADIUS, MAX_RPM)
+	reverse_ratio = VP.reverse_ratio(REVERSE_TOP_KMH, WHEEL_RADIUS, MAX_RPM)
 	gear_index = 1
 	shifting = false
 	_shift_timer = 0.0
@@ -300,7 +298,7 @@ func _physics_process(delta: float) -> void:
 		fwd = Vector3.FORWARD
 	fwd = fwd.normalized()
 	var forward_speed := linear_velocity.dot(fwd)
-	speed_kmh = absf(forward_speed) * 3.6
+	speed_kmh = absf(forward_speed) * KMH_PER_MS
 	var pedal_accel := clampf(input_throttle, 0.0, 1.0)
 	var pedal_brake := clampf(-input_throttle, 0.0, 1.0)
 	var steer_input := clampf(input_steer, -1.0, 1.0)
@@ -460,7 +458,7 @@ func _apply_ride(delta: float, forward_speed: float) -> void:
 	ride_dist += absf(forward_speed) * delta
 	if ride_dist > 1000000.0:
 		ride_dist = fmod(ride_dist, 1000.0)
-		road_info = {}
+	road_info = {}
 	if road_index != null and road_index.has_method("info_at"):
 		road_info = road_index.info_at(Vector3(global_position.x, 0.0, global_position.z))
 	var r_surf := current_surface
