@@ -1,10 +1,7 @@
 extends RefCounted
-
 const CELL := 64.0
-
 var _cells: Dictionary = {}
 var _cells_by_tile: Dictionary = {}
-
 func add_tile(tile_key: String, features: Array) -> void:
 	if _cells_by_tile.has(tile_key):
 		remove_tile(tile_key)
@@ -40,7 +37,6 @@ func add_tile(tile_key: String, features: Array) -> void:
 					_register(rec, touched)
 			last = p
 	_cells_by_tile[tile_key] = touched.keys()
-
 func remove_tile(tile_key: String) -> void:
 	if not _cells_by_tile.has(tile_key):
 		return
@@ -56,7 +52,6 @@ func remove_tile(tile_key: String) -> void:
 		else:
 			_cells[cell] = keep
 	_cells_by_tile.erase(tile_key)
-
 func _register(rec: Dictionary, touched: Dictionary) -> void:
 	var reach: float = float(rec["half"]) + 0.4
 	var min_x := floorf((minf(rec["ax"], rec["bx"]) - reach) / CELL)
@@ -70,10 +65,9 @@ func _register(rec: Dictionary, touched: Dictionary) -> void:
 			if not _cells.has(cell):
 				_cells[cell] = []
 			_cells[cell].append(rec)
-
 func info_at(pos: Vector3) -> Dictionary:
 	var cell := Vector2i(int(floorf(pos.x / CELL)), int(floorf(pos.z / CELL)))
-	var out := {"surface": "dirt", "highway": "road", "bridge": false, "flyover": false}
+	var out := {"surface": "dirt", "highway": "road", "bridge": false, "flyover": false, "on": false}
 	if not _cells.has(cell):
 		return out
 	var best := INF
@@ -91,7 +85,37 @@ func info_at(pos: Vector3) -> Dictionary:
 			out["highway"] = str(rec.get("highway", "road"))
 			out["bridge"] = bool(rec.get("bridge", false))
 			out["flyover"] = bool(rec.get("flyover", false))
+			out["on"] = true
 	return out
-
+func _margin(pos: Vector3, rec: Dictionary, radius: float, shoulder: float) -> float:
+	var apx: float = pos.x - float(rec["ax"])
+	var apz: float = pos.z - float(rec["az"])
+	var t := clampf((apx * float(rec["abx"]) + apz * float(rec["abz"])) / float(rec["ab_len2"]), 0.0, 1.0)
+	var dx := apx - float(rec["abx"]) * t
+	var dz := apz - float(rec["abz"]) * t
+	var extra: float = float(rec["half"]) + radius + shoulder
+	if bool(rec.get("bridge", false)) or bool(rec.get("flyover", false)):
+		extra += 4.0
+	return sqrt(dx * dx + dz * dz) - extra
+func road_clearance(x: float, z: float, radius: float, shoulder: float = 0.0) -> float:
+	var span := radius + shoulder + 26.0
+	var c0x := int(floor((x - span) / CELL))
+	var c1x := int(floor((x + span) / CELL))
+	var c0z := int(floor((z - span) / CELL))
+	var c1z := int(floor((z + span) / CELL))
+	var best := 999.0
+	var pos := Vector3(x, 0.0, z)
+	for cz in range(c0z, c1z + 1):
+		for cx in range(c0x, c1x + 1):
+			var cell := Vector2i(cx, cz)
+			if not _cells.has(cell):
+				continue
+			for rec in _cells[cell]:
+				var m := _margin(pos, rec, radius, shoulder)
+				if m < best:
+					best = m
+	return best
+func clear_of_roads(x: float, z: float, radius: float, shoulder: float = 0.0) -> bool:
+	return road_clearance(x, z, radius, shoulder) >= 0.0
 func surface_at(pos: Vector3) -> String:
 	return str(info_at(pos)["surface"])

@@ -11,7 +11,7 @@ on:
       version:
         description: "Version name for this APK (for example 0.15.0)"
         required: false
-        default: "0.15.0"
+        default: "0.15.1"
       build_type:
         description: "Build type"
         type: choice
@@ -115,14 +115,14 @@ jobs:
 
       - name: Apply version and export APK
         env:
-          INPUT_VERSION: ${{ github.event.inputs.version || '0.15.0' }}
+          INPUT_VERSION: ${{ github.event.inputs.version || '0.15.1' }}
           INPUT_BUILD_TYPE: ${{ github.event.inputs.build_type || 'debug' }}
         run: |
           set -euo pipefail
           VERSION="${INPUT_VERSION#v}"
-          # Version code: run number, but never below 104 (v0.15.0 uses 104+).
+          # Version code: run number, but never below 105 (v0.15.1 uses 105+).
           CODE="$GITHUB_RUN_NUMBER"
-          if [ "$CODE" -lt 104 ]; then CODE=104; fi
+          if [ "$CODE" -lt 105 ]; then CODE=105; fi
           bash .github/scripts/build_apk.sh "$VERSION" "$CODE"
 
       - name: Upload APK artifact
@@ -143,7 +143,7 @@ jobs:
 
             Engine: Godot 4.7.2-stable. Android libs are 16 KB page aligned (checked at build time).
 
-            New in v0.15.0: 24 cities / towns / districts in the MAP screen with a scrollable city list and search (each one streams its own real tiles and frees the previous city tiles), road-surface ride texture (asphalt / concrete / brick / unpaved ride, potholes, patches, speed bumps on service roads, bridge and flyover joints) with suspension pitch and roll, a calm camera reaction and bump sound, real VehicleBody3D physics shared by all 16 buses and every NPC type (wheels raycast, torque curve, gearbox, brakes, handbrake, speed-limited steering, surface grip, weight transfer; NPCs follow their lane, slow for the bus, stop at stop lines and never leave the road), and the economy: fuel by distance and load, refuel at real fuel station POIs, repair from collisions and rough roads, fares per passenger per stop, day summary screen, save in user://economy.cfg and an emergency fuel top-up paid back from the next day's fares.
+            New in v0.15.1 (Supan Part B bug list): bridge ramps now stay inside the OSM bridge way and meet the approach road at the same point and height (no step, no gap, deck height still from the OSM layer tag); buildings are rejected when the footprint overlaps a carriageway, a bridge or the space under a bridge and keep a 0.6 m shoulder gap; trees and road furniture are cleared from bridges and from under the deck; bridge pillars, truss posts and barriers and the lamp posts now have real colliders; an NPC hit pushes the player bus forward or back; NPC cars no longer vanish after a hit or at a dead end and are never culled while visible; left-hand lane discipline uses the lane centre with each direction on its own side; the NPC physics fix (drop-in spawn) removes the endless "Vector3 cannot be normalized" warnings and keeps cars on the road surface.
 
             Files in this release:
             - `BD-BUS-Godot-${{ env.VERSION }}-release.apk` (recommended for play, smaller and faster; available on push builds)
