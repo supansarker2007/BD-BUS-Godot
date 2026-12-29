@@ -76,9 +76,11 @@ func _ready() -> void:
 	add_child(traffic)
 	world_detail = preload("res://scripts/world_detail.gd").new()
 	world_detail.name = "WorldDetail"
+	world_detail.road_index = road_index
 	add_child(world_detail)
 	scenery = preload("res://scripts/scenery.gd").new()
 	scenery.name = "Scenery"
+	scenery.road_index = road_index
 	add_child(scenery)
 	bus = preload("res://scripts/bus.gd").new()
 	bus.name = "Bus"
@@ -129,6 +131,7 @@ func _ready() -> void:
 	sound.setup(bus)
 	street_detail = preload("res://scripts/street_detail.gd").new()
 	street_detail.name = "StreetDetail"
+	street_detail.road_index = road_index
 	add_child(street_detail)
 	route = preload("res://scripts/route.gd").new()
 	route.name = "Route"
@@ -518,6 +521,8 @@ func _process(delta: float) -> void:
 			cam.snap()
 	var bus_pos: Vector3 = bus.global_position
 	traffic.update(delta, bus_pos, bus.linear_velocity)
+	if traffic.bus_push.length_squared() > 0.0001:
+		bus.apply_push(traffic.bus_push)
 	scenery.update(bus_pos, _night)
 	street_detail.update(delta, bus_pos, _night)
 	route.update(delta, bus_pos, bus.speed_kmh, _night)
