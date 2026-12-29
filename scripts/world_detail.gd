@@ -1,15 +1,9 @@
 extends "res://scripts/world_detail_base.gd"
-## Building builder v0.14.0: real OSM footprints are matched to 24 Bangladeshi
-## building model types (residential, shop rows, tin shanties, glass towers,
-## mosques). Models are instanced with one MultiMesh per model type and LOD
-## per tile (CityKit), so 24 model types never become 24 draw calls per
-## building. Water polygons and the carriageway stay clear. Colliders are
-## coarse boxes around each nearby footprint, as in v0.13.0.
-
 const KIT := preload("res://scripts/city_kit.gd")
 const NEAR_LOD0 := 130.0
-
 var _b_water_skips := 0
+var _b_road_skips := 0
+var road_index: RefCounted = null
 var _b_lod0 := 0
 var _b_lod1 := 0
 var _b_multimesh_draws := 0
@@ -18,21 +12,14 @@ var _b_lod_mode := 2
 var _b_building_dist := 190.0
 var _b_gfx_dirty := false
 var _b_last_stats: Dictionary = {}
-
-
 func _ready() -> void:
 	super._ready()
 	_apply_preset(1)
-
-
-## Called from Settings via main: select the effect level of a quality preset.
 func set_gfx_preset(preset: int) -> void:
 	preset = clampi(preset, 0, KIT.FX_PRESETS.size() - 1)
 	if preset == _b_gfx_preset:
 		return
 	_apply_preset(preset)
-
-
 func _apply_preset(preset: int) -> void:
 	_b_gfx_preset = preset
 	var p: Dictionary = KIT.FX_PRESETS[preset]
@@ -41,13 +28,9 @@ func _apply_preset(preset: int) -> void:
 	_b_gfx_dirty = true
 	KIT.set_glow(1.0 if int(p["glow"]) > 0 else 0.6)
 	KIT.set_night(_night)
-
-
 func set_night(f: float) -> void:
 	super.set_night(f)
 	KIT.set_night(f)
-
-
 func update(delta: float, player_pos: Vector3, tile_key: String) -> void:
 	_pump()
 	if tile_key != "" and tile_key != _b_tile:
@@ -56,8 +39,6 @@ func update(delta: float, player_pos: Vector3, tile_key: String) -> void:
 		var moved_b := _b_gfx_dirty or _b_mesh_center.x == INF or Vector2(player_pos.x - _b_mesh_center.x, player_pos.z - _b_mesh_center.z).length() > BUILDING_REBUILD_MOVE
 		if moved_b:
 			_build_buildings(player_pos)
-
-
 func _start_buildings(tile_key: String, player_pos: Vector3) -> void:
 	_b_tile = tile_key
 	_b_center = player_pos
@@ -78,8 +59,6 @@ func _start_buildings(tile_key: String, player_pos: Vector3) -> void:
 	for part in parts:
 		var name := ("%s_part%d.json.gz" % [tile_key, part]) if parts > 1 else ("%s.json.gz" % tile_key)
 		_enqueue(BASE_URL + "buildings/" + name, CACHE_DIR + "/buildings/" + name, _on_building_part.bind(tile_key, part))
-
-
 func _on_building_part(text: String, tile_key: String, _part: int) -> void:
 	if tile_key != _b_tile:
 		return
@@ -129,9 +108,6 @@ func _on_building_part(text: String, tile_key: String, _part: int) -> void:
 	_b_pending = maxi(0, _b_pending - 1)
 	if _b_pending == 0:
 		_build_buildings(_b_center)
-
-
-## Oriented box around a footprint: {cx, cz, ux, uz, w, d}.
 func _obb(pts: Array, count: int) -> Dictionary:
 	var best_area := INF
 	var best := {}
@@ -168,8 +144,6 @@ func _obb(pts: Array, count: int) -> Dictionary:
 			var cv := (min_v + max_v) * 0.5
 			best = {"cx": a.x + ux * cu + vx * cv, "cz": a.z + uz * cu + vz * cv, "ux": ux, "uz": uz, "w": max_u - min_u, "d": max_v - min_v}
 	return best
-
-
 func _build_buildings(center_pos: Vector3) -> void:
 	if _b_node != null:
 		_b_node.queue_free()
@@ -193,6 +167,7 @@ func _build_buildings(center_pos: Vector3) -> void:
 	add_child(_b_collider)
 	var buckets: Dictionary = {}
 	_b_water_skips = 0
+	_b_road_skips = 0
 	for f in _b_features:
 		var t: Dictionary = f["t"] if f["t"] is Dictionary else {}
 		var g: Array = f["g"]
@@ -230,6 +205,28 @@ func _build_buildings(center_pos: Vector3) -> void:
 		var obb := _obb(pts, count)
 		if obb.is_empty():
 			continue
+		if road_index != null:
+			var rw := maxf(4.0, float(obb["w"]))
+			var rd := maxf(4.0, float(obb["d"]))
+			var rux: float = float(obb["ux"])
+			var ruz: float = float(obb["uz"])
+			var rvx := -ruz
+			var rvz := rux
+			var rcx: float = float(obb["cx"])
+			var rcz: float = float(obb["cz"])
+			var blocked := false
+			for su in [-0.5, 0.0, 0.5]:
+				for sv in [-0.5, 0.0, 0.5]:
+					var qx2: float = rcx + rux * rw * float(su) + rvx * rd * float(sv)
+					var qz2: float = rcz + ruz * rw * float(su) + rvz * rd * float(sv)
+					if not road_index.clear_of_roads(qx2, qz2, 0.3, 0.6):
+						blocked = true
+						break
+				if blocked:
+					break
+			if blocked:
+				_b_road_skips += 1
+				continue
 		var seed_text := "%d_%d_%d" % [int(cx * 2.0), int(cz * 2.0), count]
 		var model := KIT.pick_model(t, seed_text, area)
 		var spec: Dictionary = KIT.MODELS[model]
@@ -311,9 +308,8 @@ func _build_buildings(center_pos: Vector3) -> void:
 		"multi_meshes": buckets.size(),
 		"building_draw_calls": _b_multimesh_draws,
 		"building_triangles": _b_tris(buckets),
+		"road_skips": _b_road_skips,
 	}
-
-
 func _b_tris(buckets: Dictionary) -> int:
 	var total := 0
 	for key in buckets:
