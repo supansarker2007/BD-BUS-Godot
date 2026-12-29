@@ -1,13 +1,6 @@
 extends SceneTree
-## Headless check for v0.13.0: GPS minimap + full Bangladesh map screen.
-## Runs with the dummy renderer. Real OSM tile data comes from the fixture
-## tests/data/dhaka_476_1808.json.gz (the same tile as the bundled fallback).
-## Prints PASS/FAIL counts and timing numbers.
-
 var checks := 0
 var fails := 0
-
-
 func check(c: bool, m: String) -> void:
 	checks += 1
 	if c:
@@ -15,12 +8,8 @@ func check(c: bool, m: String) -> void:
 	else:
 		fails += 1
 		print("CHECK13 FAIL ", m)
-
-
 func _initialize() -> void:
 	_run.call_deferred()
-
-
 class FakeTileManager:
 	extends Node
 	signal tile_failed(key: String)
@@ -28,12 +17,9 @@ class FakeTileManager:
 	var requested: Array = []
 	func request_tile(key: String) -> void:
 		requested.append(key)
-
-
 func _load_features() -> Array:
 	var raw := FileAccess.get_file_as_bytes("res://tests/data/dhaka_476_1808.json.gz")
 	if raw.is_empty():
-		# No local fixture: load the real Dhaka tile from the same map-data source.
 		var req := HTTPRequest.new()
 		get_root().add_child(req)
 		if req.request("https://supansarker2007.github.io/BD-BUS/map-data/476_1808.json.gz") == OK:
@@ -47,8 +33,6 @@ func _load_features() -> Array:
 	if parsed is Array:
 		return parsed
 	return []
-
-
 func _dist_to_roads(md, pos: Vector2) -> float:
 	var best := INF
 	for key in md.tiles:
@@ -64,10 +48,7 @@ func _dist_to_roads(md, pos: Vector2) -> float:
 				var t := clampf((pos - a).dot(ab) / l2, 0.0, 1.0)
 				best = minf(best, (a + ab * t).distance_to(pos))
 	return best
-
-
 func _run() -> void:
-	# Settings autoload: use the real one when the project provides it.
 	var sd = get_root().get_node_or_null("Settings")
 	if sd == null:
 		sd = preload("res://scripts/settings.gd").new()
@@ -75,8 +56,6 @@ func _run() -> void:
 		get_root().add_child(sd)
 	await process_frame
 	check(int(sd.get_value("controls", "minimap_heading_up")) == 0, "minimap default is north-up (setting value 0)")
-
-	# ------------------------------------------------------------ map data
 	var features: Array = await _load_features()
 	check(features.size() == 2360, "fixture tile 476_1808 loaded (%d real OSM features)" % features.size())
 	var md = preload("res://scripts/map_data.gd").new()
@@ -105,8 +84,6 @@ func _run() -> void:
 		var d := _dist_to_roads(md, Vector2(np.x, np.z))
 		check(d < 0.05, "nearest road point lies on a real OSM road segment (off by %.4f m), road '%s', surface %s" % [d, str(near["name"]), str(near["surface"])])
 		check(absf(near["heading"]) <= PI + 0.001 and float(near["dist"]) < 500.0, "spawn heading is finite and inside the search radius")
-
-	# ------------------------------------------------------------- minimap
 	var mim = preload("res://scripts/minimap.gd").new()
 	mim.name = "Minimap"
 	get_root().add_child(mim)
@@ -118,7 +95,6 @@ func _run() -> void:
 	var heading0 := 0.0
 	mim.update(bus_w, heading0)
 	check(mim.redraw_count == 1 and mim.last_redraw_usec > 0, "minimap draws once on first update (%d usec)" % mim.last_redraw_usec)
-	# Pixel checks on the generated texture buffer: roads + arrow are drawn.
 	var asphalt: Color = mim.SURFACE_COL["asphalt"]
 	var arrow: Color = mim.COL_ARROW
 	var road_px := 0
@@ -134,18 +110,14 @@ func _run() -> void:
 	check(water_px > 50, "minimap texture shows real water areas (%d water pixels)" % water_px)
 	var co := (n / 2 * n + n / 2) * 4
 	check(mim._buf[co] == arrow.r8 and mim._buf[co + 1] == arrow.g8 and mim._buf[co + 2] == arrow.b8, "bus arrow is drawn at the minimap centre")
-	# Corner pixels are transparent (rounded corners).
 	check(mim._buf[3] == 0 and mim._buf[(n * n - 1) * 4 + 3] == 0 and mim._buf[(n * n - n) * 4 + 3] == 0, "minimap texture has rounded corners")
-	# Arrow turns with heading (north-up): pixel pattern changes when heading changes.
 	var before: PackedByteArray = mim._buf.duplicate()
 	mim.update(bus_w, 1.2)
 	check(mim.redraw_count == 2 and mim._buf != before, "turn redraws the minimap and rotates the bus arrow (north-up)")
-	# No redraw for small moves and no turn.
 	mim.update(bus_w + Vector3(1.0, 0.0, 0.5), 1.2)
 	check(mim.redraw_count == 2, "small move (1.1 m) does not redraw the minimap")
 	mim.update(bus_w + Vector3(7.0, 0.0, 0.0), 1.2)
 	check(mim.redraw_count == 3, "move over 4 m redraws the minimap")
-	# Three zoom levels by tap and by the small buttons.
 	var z0: int = mim.zoom_index
 	mim.handle_tap(Vector2(80, 80))
 	check(mim.zoom_index == (z0 + 1) % 3, "tap cycles the minimap zoom level (%s -> %s)" % [mim.ZOOM_NAMES[z0], mim.zoom_name()])
@@ -160,7 +132,6 @@ func _run() -> void:
 	check(after_plus == z0 - 1 and mim.zoom_index == z0, "small + and − areas zoom in and out")
 	mim.update(bus_w + Vector3(30.0, 0.0, 0.0), 1.2)
 	check(mim.redraw_count >= 4, "zoom change triggers a redraw")
-	# Heading-up setting.
 	var north_nu: Vector2 = mim._north.position
 	sd.set_value("controls", "minimap_heading_up", 1)
 	mim.update(bus_w + Vector3(30.0, 0.0, 0.0), 1.2)
@@ -169,7 +140,6 @@ func _run() -> void:
 	check(mim._buf[co2] == arrow.r8 and mim._buf[co2 + 1] == arrow.g8, "arrow stays in the centre and points up in heading-up mode")
 	sd.set_value("controls", "minimap_heading_up", 0)
 	mim.update(bus_w + Vector3(30.0, 0.0, 0.0), 1.2)
-	# Per-frame cost: 600 updates without a redraw trigger.
 	mim.frames = 0
 	mim.total_update_usec = 0
 	var t0 := Time.get_ticks_usec()
@@ -178,7 +148,6 @@ func _run() -> void:
 	var wall := Time.get_ticks_usec() - t0
 	var avg_us := float(mim.total_update_usec) / 600.0
 	check(avg_us < 1000.0 and wall / 600 < 3000, "minimap per-frame cost without redraw: %.1f usec inside, %.1f usec wall (600 frames)" % [avg_us, wall / 600.0])
-	# Redraw cost at each zoom level.
 	var redraw_times: Array = []
 	for zi in 3:
 		mim.zoom_index = zi
@@ -186,7 +155,6 @@ func _run() -> void:
 		mim.update(bus_w, 0.3)
 		redraw_times.append(mim.last_redraw_usec)
 	check(redraw_times[0] > 0 and redraw_times[2] > 0, "minimap redraw cost: near %d usec, normal %d usec, far %d usec" % [redraw_times[0], redraw_times[1], redraw_times[2]])
-	# Redraws happen only on triggers: 5 seconds of driving at 40 km/h (11 m/s).
 	mim.zoom_index = 1
 	mim.invalidate()
 	mim.update(bus_w, 0.0)
@@ -197,8 +165,6 @@ func _run() -> void:
 		mim.update(pos_sim, 0.0)
 	var rcs: int = mim.redraw_count - rc0
 	check(rcs >= 5 and rcs <= 25, "while driving 5 s at 40 km/h the minimap redraws %d times (not every frame)" % rcs)
-
-	# ------------------------------------------------------------ map screen
 	var manifest := {
 		"tileDegrees": 0.05,
 		"tileCount": 5937,
@@ -223,27 +189,24 @@ func _run() -> void:
 	ui.open(md, fake, manifest, bus_w, 0.0, true)
 	await process_frame
 	check(ui.visible and ui._canvas != null, "map screen opens")
-	check(ui._cities.size() == 6 and ui._city_bar.get_child_count() == 6, "city quick buttons from manifest cityChecks: Dhaka + 5 (%d buttons)" % ui._city_bar.get_child_count())
+	check(ui._cities.size() == 24 and ui._city_bar.get_child_count() == 24, "city quick buttons v0.15.0: all 24 cities listed (%d buttons)" % ui._city_bar.get_child_count())
 	var names: Array = []
 	for c in ui._cities:
 		names.append(str(c["name"]))
-	check(names[0] == "Dhaka" and names.has("Chattogram") and names.has("Rangpur"), "city buttons include Dhaka, Chattogram, Sylhet, Khulna, Rajshahi, Rangpur")
+	check(names[0] == "Dhaka" and names.has("Chattogram") and names.has("Rangpur") and names.has("Sylhet") and names.has("Khulna") and names.has("Rajshahi"), "city buttons include Dhaka, Chattogram, Sylhet, Khulna, Rajshahi, Rangpur")
 	check(absf(ui._canvas.ppm - ui.MIN_PPM) < 0.00001 and ui._canvas.tex_cache.is_empty(), "map opens at whole-country view, no tile textures built yet")
 	check(ui._status.text.find("zoom in") >= 0, "whole-country view shows a clear non-empty message: '%s'" % ui._status.text)
 	var keys: Array = ui._canvas.visible_keys()
 	check(keys.size() > 20 and ui._canvas.tile_screen_px("0_0") < ui.TEX_MIN_SCREEN_PX, "country view is not empty: %d tiles in view, no road tiles requested yet (lazy)" % keys.size())
 	check(fake.requested.is_empty(), "no tile downloads happen at the whole-country view")
-	# Screen <-> world round trip.
 	var wp := Vector2(1000.0, -2000.0)
 	var back: Vector2 = ui._canvas.screen_to_world(ui._canvas.world_to_screen(wp))
 	check(back.distance_to(wp) < 0.5, "map screen <-> world projection round trip (%.3f m error)" % back.distance_to(wp))
-	# Dhaka city button zooms in and requests tiles lazily.
 	ui._go_city("Dhaka")
 	await process_frame
 	check(ui._canvas.ppm > 0.03 and not ui._pending.is_empty(), "Dhaka button zooms to city level and requests nearby tiles lazily (%d pending)" % ui._pending.size())
 	check(ui._status.text.find("Loading tiles") >= 0, "loading indicator shown while tiles load: '%s'" % ui._status.text)
 	check(fake.requested.has("477_1808") or fake.requested.has("476_1809") or fake.requested.has("475_1808"), "visible tiles around Dhaka requested from the same map-data source (%s ...)" % str(fake.requested.slice(0, 3)))
-	# Deliver one requested tile: pending clears and status turns ready.
 	var delivered := ""
 	for k in ui._pending.keys():
 		delivered = str(k)
@@ -252,7 +215,6 @@ func _run() -> void:
 		md.add_tile(delivered, features)
 		ui._on_data_changed()
 	check(not ui._pending.has(delivered), "delivered tile is removed from the pending list")
-	# Bake the Dhaka tile texture and check it, then zoom limits.
 	ui._canvas.tex_cache.erase("476_1808")
 	ui._canvas.tex_used.erase("476_1808")
 	var t_start := Time.get_ticks_usec()
@@ -275,7 +237,6 @@ func _run() -> void:
 	check(ui._canvas.ppm >= ui.MIN_PPM - 0.00001, "min zoom stops at the whole-country view")
 	ui._go_city("Dhaka")
 	await process_frame
-	# Pick a point near the start road, then START HERE.
 	var sw: Vector2 = ui._canvas.world_to_screen(target) + ui._canvas.position
 	ui._pick_screen(sw)
 	check(ui._canvas.selection_valid and ui._canvas.selection.distance_to(target) < 30.0, "tap selects a point on the map (%.1f m from target)" % ui._canvas.selection.distance_to(target))
@@ -290,7 +251,6 @@ func _run() -> void:
 		check(off < 0.05 and is_finite(float(started[0]["heading"])), "START HERE spawns on the nearest real OSM road (off by %.4f m from a real segment)" % off)
 	check(not ui.visible and closed_count[0] >= 1, "map closes after START HERE")
 	check(ui._canvas.tex_cache.is_empty(), "map tile textures are freed when the map closes")
-	# Failure path: visible tiles fail to load -> clear message, never an empty map.
 	fake.requested.clear()
 	ui.open(md, fake, manifest, bus_w, 0.0, true)
 	await process_frame
@@ -304,7 +264,6 @@ func _run() -> void:
 		fake.tile_failed.emit(str(k))
 	ui._after_view_change(true)
 	check(ui._status.text.find("Cannot load tiles") >= 0, "tile failure shows a clear message: '%s'" % ui._status.text)
-	# Failure path for START HERE on a point with no loaded road data.
 	ui._go_city("Sylhet")
 	await process_frame
 	var far_world: Vector2 = ui._canvas.screen_to_world(ui._canvas.size * 0.5)
@@ -322,8 +281,6 @@ func _run() -> void:
 	ui.close()
 	await process_frame
 	check(not ui.visible and ui._canvas.tex_cache.is_empty(), "map closed and textures freed after the failure path")
-
-	# ------------------------------------------- HUD integration (minimap)
 	var hud = preload("res://scripts/hud.gd").new()
 	hud.name = "HUD"
 	get_root().add_child(hud)
@@ -352,7 +309,6 @@ func _run() -> void:
 	hud.set_locked(false)
 	check(locked_before and hidden_when_locked and hud.minimap.visible, "minimap hides while a full-screen panel is open and returns while driving")
 	hud.queue_free()
-
 	print("CHECK13 SUMMARY checks=%d pass=%d fails=%d" % [checks, checks - fails, fails])
 	print("CHECK13 TIMING minimap_update_avg_usec=%.1f minimap_redraw_near_usec=%d normal_usec=%d far_usec=%d map_tile_bake_usec=%d" % [avg_us, redraw_times[0], redraw_times[1], redraw_times[2], bake_us])
 	quit(1 if fails > 0 else 0)
