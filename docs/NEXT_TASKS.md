@@ -1,33 +1,32 @@
 # BD BUS — next tasks
 
-Notes for ChatGPT: state after v0.15.1 (Part B of Supan's phone bug list). Each item needs a phone check.
+Notes for ChatGPT: state after v0.16.0 (bus models, interior, driver view, speed feel). Each item needs a phone check.
 
-## Fixed in v0.15.1 (Part B)
-1. Bridge height and connectors: ramps stay inside the OSM bridge way (no extension past the abutment), ramp feet use the same ground_y as the approach road, deck height still comes from the OSM layer tag (max 5.5 % ramp slope, ramps <= 45 % of the way at each end). Surface bumps are not added at the ramp feet.
-2. Buildings: every footprint is tested against the RoadIndex (9 points of the oriented box) and rejected if it overlaps a carriageway, a bridge or the under-deck space; 0.6 m shoulder gap kept. `road_index.road_clearance()` / `clear_of_roads()`.
-3. Trees and road furniture: cleared from bridges and under-deck space via the same clearance test (trees in Scenery, road trees/lamps/signs in StreetDetail; bridge segments get no lamps/signs/trees).
-4. Colliders: bridge pillars, truss posts and side barriers are one static concave collider per tile (`BridgeCollider` in TileBuilder). Lamp posts have cylinder colliders (`LampColliders` in StreetDetail).
-5. Bus push: `Traffic._start_wreck` adds a push vector to `traffic.bus_push`; `main` applies it with `bus.apply_push()`.
-6. Cars stay: wrecks resume driving after WRECK_TIME with a 2.5 s cooldown (no removal); dead ends U-turn instead of despawning; culling only beyond 300 m AND outside the camera frustum.
-7. Lane discipline: two-way lane centre = half * 0.5 (left lane), positive lateral offset is the LEFT of travel for both directions (Bangladesh left-hand traffic). NPC surface now uses the way surface unless RoadIndex says the car is on a road (`info_at()["on"]`), so no false "dirt" grip.
-8. NPC physics: `NpcVehicle.place_body` drops the body in from +0.35 m. A lower start put the wheel ray origin inside the road trimesh and Jolt produced NaN normals (the endless "Vector3 cannot be normalized" warnings). Also zero-area triangles are dropped from the road collider; non-finite body state is reset; forward_2d guards a zero vector; cars creep and steer around a stopped bus (overtake uses the full road room).
+## Done in v0.16.0
+- Bus bodies, all 16 buses: shaped coach shell (`scripts/bus_shell.gd`): lower body with wheel arch cut-outs (extruded side profile), side skirts, dark chassis gap under the floor, tumblehome side glass, curved roof, raked windscreen with A-pillars and corner cheeks, curved front/rear roof faces, rear wall with rear glass, front/rear cap stripes and 5 livery stripe patterns (band, double, wave, arrow, twin).
+- Exterior details (`scripts/bus_details.gd`): front/rear bumpers in the operator bumper colour, grille per front style, 2 headlights per side (round, quad, stack, swept), 2 tail lamps per side, fog lamps, blinkers, wipers, destination board, front logo panel, door seams and handles + entry steps, second middle door for city buses, 3 luggage bay panels per side with handles and seams, fuel cap, side marker lamps, roof AC unit / sleeper pod / flat unit, roof rack, roof marker lamps, exhaust, mirrors on two arms (city, coach with spot mirror, standard).
+- Glass: real alpha-blended material (`glass`, alpha 0.20, cull disabled) plus dark sun-film strips. Seats and passengers show from outside.
+- Per-bus folders: `buses/<id>/look.gd` (model script) and `buses/<id>/design.gd` (design file: livery colours, stripe, lettering, logo, bumper colour, body style) plus `paint.tres` and `spec.cfg`. Livery colours are the v0.15.1 palettes; source notes are in each design.gd. An online photo check was not possible on 2026-12-29 (web search was down).
+- Interior (`scripts/bus_interior.gd`): floor and aisle, rear wheel humps, engine cover, 11 rows x 4 seats with headrests and aisle armrests, driver seat, steering wheel (ring, 3 spokes, column), dashboard with instrument binnacle, speed gauge and tacho with needles and ticks, switches, ticket box, hand rails (2 door poles + overhead rail), ceiling with 2 light strips and 12 AC vents, inside windshield frame, door steps, 20 seated passengers (4 cloth colours).
+- Driver view: camera eye (0.62, 2.55, -3.86) matches `Interior.EYE`; horizontal FOV 102, pitch -0.12 rad; dashboard, gauges, steering wheel rim and both mirror glasses are inside the frame on 16:9 and 20:9 (checked by `tests/check16.gd`).
+- LOD / cost: each part is one ArrayMesh with a few surfaces (`scripts/bus_mesh.gd`); Body ~530 tris, Details ~1.8k, Interior ~4.2k, Passengers 960, total 7.4-7.7k tris per bus. Details hidden after 90 m, full interior after 68 m (dark block from 72 m), passengers after 88 m, interior/passengers cast no shadow, mirror SubViewport 128x72 updates every 3rd frame.
+- Speed feel: HUD km/h already equals real road speed (on-road test in check16: measured/ HUD ratio ~1.00). Cause of the fast feel was the camera FOV: vertical 68 is ~101-112 degrees horizontal on phones. Views now use horizontal FOV (`KEEP_WIDTH`): chase 68, far chase 58, top 55, driver 102. Bus gear table now uses `VehiclePhysics.gear_ratios()` and `KMH_PER_MS`/`WHEEL_RADIUS` constants.
+- Tests: new `tests/check16.gd` (28 checks: models, glass, interior, driver view, LOD, wheel radius, gear table, on-road speed).
 
 ## Still open
-- 8b. Exact OSM road lines: the tile builder still smooths bends (Chaikin) and simplifies straight stretches, so the drawn road centre can differ from the OSM line by a small amount. Make the drawn lane follow the exact OSM geometry.
-- NPC cars can still tumble on very steep road mesh and get reset to their lane; test on the phone.
-- NPC-vs-NPC and NPC-vs-bus physical collisions still use solid bodies; watch for jams in heavy traffic (NPC MAX 25).
-- Building rows/trees may be sparse in places now that clearance rejects near misses; check screenshots from the phone.
+- Livery colours need a photo check on a phone (web search was down on 2026-12-29). Some operators may need different shades, stripe layout or logo text.
+- Phone check of the new bus bodies: wheel arch fit, glass transparency, mirror view and driver view framing, frame rate with 25 NPCs (Snapdragon 6 Gen 3).
+- Top speeds in `buses/<id>/spec.cfg` are still high (140-227 km/h). Not changed in v0.16.0; consider realistic caps (city 70-80, coach 110-120) in a later pass.
+- 8b (v0.15.1): drawn lane still smooths bends (Chaikin), so it can differ slightly from the exact OSM line.
+- NPC cars can still tumble on very steep road mesh and get reset to their lane.
+- NPC-vs-NPC and NPC-vs-bus jams in heavy traffic (NPC MAX 25).
+- Building rows/trees may be sparse in places after the road clearance checks.
 
-## Graphics and content
-- Real bus models: livery, glass, lights, bumper, mirror (16 buses).
-- Bus interiors: dashboard, steering wheel, driver, seats, passengers.
+## Game flow and UI (from Supan's list)
 - Place names (road, area, city) on the minimap and on the big map.
 - Full offline map bundled in the APK (2–4 GB is OK).
-
-## Game flow and UI
 - Home screen with separate GARAGE and BUS tabs; all buses free; no bus change while driving.
 - Flow: home -> garage -> bus -> destination -> drive.
 - GARAGE and SET screens: scroll and a back button.
 - Tap the minimap to open the big map; close it with X; no MAP button.
 - Whole feel like Bus Simulator Indonesia with TOE3-style pedals, brake and gear.
-- 2.4x faster speed.

@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version name for this APK (for example 0.15.0)"
+        description: "Version name for this APK (for example 0.16.0)"
         required: false
-        default: "0.15.1"
+        default: "0.16.0"
       build_type:
         description: "Build type"
         type: choice
@@ -115,14 +115,14 @@ jobs:
 
       - name: Apply version and export APK
         env:
-          INPUT_VERSION: ${{ github.event.inputs.version || '0.15.1' }}
+          INPUT_VERSION: ${{ github.event.inputs.version || '0.16.0' }}
           INPUT_BUILD_TYPE: ${{ github.event.inputs.build_type || 'debug' }}
         run: |
           set -euo pipefail
           VERSION="${INPUT_VERSION#v}"
-          # Version code: run number, but never below 105 (v0.15.1 uses 105+).
+          # Version code: run number, but never below 124 (v0.16.0 uses 124+).
           CODE="$GITHUB_RUN_NUMBER"
-          if [ "$CODE" -lt 105 ]; then CODE=105; fi
+          if [ "$CODE" -lt 124 ]; then CODE=124; fi
           bash .github/scripts/build_apk.sh "$VERSION" "$CODE"
 
       - name: Upload APK artifact
@@ -143,7 +143,14 @@ jobs:
 
             Engine: Godot 4.7.2-stable. Android libs are 16 KB page aligned (checked at build time).
 
-            New in v0.15.1 (Supan Part B bug list): bridge ramps now stay inside the OSM bridge way and meet the approach road at the same point and height (no step, no gap, deck height still from the OSM layer tag); buildings are rejected when the footprint overlaps a carriageway, a bridge or the space under a bridge and keep a 0.6 m shoulder gap; trees and road furniture are cleared from bridges and from under the deck; bridge pillars, truss posts and barriers and the lamp posts now have real colliders; an NPC hit pushes the player bus forward or back; NPC cars no longer vanish after a hit or at a dead end and are never culled while visible; left-hand lane discipline uses the lane centre with each direction on its own side; the NPC physics fix (drop-in spawn) removes the endless "Vector3 cannot be normalized" warnings and keeps cars on the road surface.
+            New in v0.16.0 (buses, interior and speed feel):
+            - Bus body shape, all 16 buses: shaped coach body with tall flat glass side panels, slight tumblehome, raked windscreen, curved roof, front and rear bumpers, wheel arches cut into the lower body, side skirts and a visible chassis gap. Details: destination board, wipers, two headlights per side, tail lights, side markers, mirrors on arms, door seams, fuel cap, luggage bay panels, roof AC unit, roof rack, exhaust.
+            - Glass is truly transparent, so seats and passengers show through from outside.
+            - Each bus keeps its own folder with its own model script (look.gd) and its own design file (design.gd: livery colours with source notes, stripe pattern, logo, bumper colour, body style).
+            - Interior: floor, aisle, 11 rows of seats with headrests, driver seat, steering wheel, dashboard with instrument cluster and speed gauge, ticket box, hand rails, ceiling with lights and AC vents, inside windshield frame and door steps. Seated passengers in 20 seats.
+            - Driver view (first person) shows the dashboard, steering wheel and both side mirrors.
+            - Speed feel: HUD km/h already equals real road speed (checked by an on-road test). The chase camera used a vertical FOV of 68 degrees (about 101 to 112 degrees wide on phones), which made the world feel about 2x too fast; all views now use a horizontal FOV (chase 68) so the view is the same on every phone. Driver view uses horizontal FOV 102 so both mirrors are in frame.
+            - LOD: details hidden after 90 m, full interior after 68 m (a dark block takes over), passengers after 88 m; interior and passengers cast no shadow; the mirror view updates at 20 Hz.
 
             Files in this release:
             - `BD-BUS-Godot-${{ env.VERSION }}-release.apk` (recommended for play, smaller and faster; available on push builds)
