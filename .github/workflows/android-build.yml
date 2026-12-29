@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version name for this APK (for example 0.14.0)"
+        description: "Version name for this APK (for example 0.15.0)"
         required: false
-        default: "0.14.0"
+        default: "0.15.0"
       build_type:
         description: "Build type"
         type: choice
@@ -115,14 +115,14 @@ jobs:
 
       - name: Apply version and export APK
         env:
-          INPUT_VERSION: ${{ github.event.inputs.version || '0.14.0' }}
+          INPUT_VERSION: ${{ github.event.inputs.version || '0.15.0' }}
           INPUT_BUILD_TYPE: ${{ github.event.inputs.build_type || 'debug' }}
         run: |
           set -euo pipefail
           VERSION="${INPUT_VERSION#v}"
-          # Version code: run number, but never below 91 (v0.14.0 uses 91+).
+          # Version code: run number, but never below 104 (v0.15.0 uses 104+).
           CODE="$GITHUB_RUN_NUMBER"
-          if [ "$CODE" -lt 91 ]; then CODE=91; fi
+          if [ "$CODE" -lt 104 ]; then CODE=104; fi
           bash .github/scripts/build_apk.sh "$VERSION" "$CODE"
 
       - name: Upload APK artifact
@@ -143,7 +143,7 @@ jobs:
 
             Engine: Godot 4.7.2-stable. Android libs are 16 KB page aligned (checked at build time).
 
-            New in v0.14.0 (graphics pass): 24 Bangladeshi building model types instanced with MultiMesh and distance LOD, satellite-style ground with near detail texture, instanced roadside trees, PBR bus paint and glass, glow, sun flare, lamp halos and light shafts, colour grade and vignette, lit windows at night, and Low / Medium / High / Ultra graphics presets (Medium is the default for 45 fps on Snapdragon 6 Gen 3).
+            New in v0.15.0: 24 cities / towns / districts in the MAP screen with a scrollable city list and search (each one streams its own real tiles and frees the previous city tiles), road-surface ride texture (asphalt / concrete / brick / unpaved ride, potholes, patches, speed bumps on service roads, bridge and flyover joints) with suspension pitch and roll, a calm camera reaction and bump sound, real VehicleBody3D physics shared by all 16 buses and every NPC type (wheels raycast, torque curve, gearbox, brakes, handbrake, speed-limited steering, surface grip, weight transfer; NPCs follow their lane, slow for the bus, stop at stop lines and never leave the road), and the economy: fuel by distance and load, refuel at real fuel station POIs, repair from collisions and rough roads, fares per passenger per stop, day summary screen, save in user://economy.cfg and an emergency fuel top-up paid back from the next day's fares.
 
             Files in this release:
             - `BD-BUS-Godot-${{ env.VERSION }}-release.apk` (recommended for play, smaller and faster; available on push builds)
