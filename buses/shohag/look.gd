@@ -1,13 +1,12 @@
 extends "res://scripts/bus_look.gd"
-## Shohag — AC coach. Own paint, stripe, lettering, front, rear and lamp layout.
+## Shohag Paribahan — model script (v0.16.0).
+## Owns the look of this bus: the body style and colours come from its own
+## design file (design.gd). The shared shape builder is scripts/bus_look.gd
+## with scripts/bus_shell.gd, bus_details.gd and bus_interior.gd.
 ## The physics and the gears stay in the shared controller scripts/bus.gd.
 
+const Design = preload("res://buses/shohag/design.gd")
+
+
 func _design() -> Dictionary:
-	return {
-		"operator": "Shohag", "lettering": "SHOHAG", "cls": "AC coach",
-		"front": "volvo", "rear": "high", "lamps": "stack", "mirror": "coach",
-		"roof_style": "sleeper", "deco": "twin", "drive_style": "coach",
-		"paint": Color(0.780, 0.220, 0.080), "paint2": Color(0.500, 0.120, 0.040), "roof": Color(0.940, 0.930, 0.900),
-		"stripe1": Color(0.980, 0.820, 0.180), "stripe2": Color(0.080, 0.300, 0.160), "letter_color": Color(1.000, 0.980, 0.920),
-		"seat": Color(0.360, 0.200, 0.120), "dest": "COX'S BAZAR", "seat_rows": 11,
-	}
+	return Design.data()
