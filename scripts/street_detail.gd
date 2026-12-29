@@ -1,12 +1,4 @@
 extends Node3D
-## Roadside detail near the bus only, built from the real OSM road lines:
-## - street lamps along the main roads (pole, arm, lamp head; at night the
-##   head glows and a warm light pool lies on the road under it);
-## - signboards beside main roads.
-## Built around the player and removed when the player moves far, so frames
-## stay smooth. Lamps only stand on main roads, so at night the main roads are
-## clearly brighter than the land off the road.
-
 const NEAR_RADIUS := 135.0
 const REBUILD_MOVE := 55.0
 const LAMP_SPACING := 34.0
@@ -17,7 +9,6 @@ const LAMP_H := 7.2
 const POLE_COLOR := Color(0.24, 0.25, 0.27)
 const ARM_COLOR := Color(0.31, 0.32, 0.34)
 const SIGN_COLORS := [Color(0.05, 0.34, 0.24), Color(0.08, 0.24, 0.48), Color(0.52, 0.10, 0.10), Color(0.62, 0.48, 0.10), Color(0.12, 0.12, 0.14)]
-
 var _roads: Dictionary = {}
 var _node: Node3D = null
 var _pools: MeshInstance3D = null
@@ -26,7 +17,8 @@ var _dirty := true
 var _night := 0.0
 var lamps_built := 0
 var signs_built := 0
-
+var road_index: RefCounted = null
+var _lamp_pts: Array = []
 var _m_pole: StandardMaterial3D
 var _m_head: StandardMaterial3D
 var _m_pool: StandardMaterial3D
@@ -46,7 +38,6 @@ var _sn := PackedVector3Array()
 var _tree_mesh: ArrayMesh = null
 var _tree_points: Array = []
 const TREE_SPACING := 24.0
-
 var _pv := PackedVector3Array()
 var _pn := PackedVector3Array()
 var _pc := PackedColorArray()
@@ -54,8 +45,6 @@ var _hv := PackedVector3Array()
 var _hn := PackedVector3Array()
 var _lv := PackedVector3Array()
 var _ln := PackedVector3Array()
-
-
 func _ready() -> void:
 	_m_pole = StandardMaterial3D.new()
 	_m_pole.vertex_color_use_as_albedo = true
@@ -75,8 +64,6 @@ func _ready() -> void:
 	_m_pool.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	_m_pool.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_m_pool.disable_receive_shadows = true
-	# Lamp halo: additive crossed quads; light shaft: additive cone (cheap
-	# stand-in for volumetric light on GL Compatibility).
 	_m_halo = StandardMaterial3D.new()
 	_m_halo.albedo_color = Color(1.0, 0.82, 0.50, 0.38)
 	_m_halo.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -96,9 +83,6 @@ func _ready() -> void:
 	_m_tree.roughness = 0.95
 	_m_tree.metallic = 0.0
 	_m_tree.cull_mode = BaseMaterial3D.CULL_DISABLED
-
-
-## v0.14.0 effect switch: roadside trees, lamp halos and light shafts.
 func set_gfx_preset(preset: int) -> void:
 	var idx := clampi(preset, 0, 3)
 	var trees: int = [0, 1, 2, 2][idx]
@@ -110,8 +94,6 @@ func set_gfx_preset(preset: int) -> void:
 		_gfx_halo = halo
 		_dirty = true
 	_update_night_glow()
-
-
 func _update_night_glow() -> void:
 	if _m_head != null:
 		_m_head.emission_energy_multiplier = lerpf(0.0, 3.4, _night)
@@ -123,8 +105,6 @@ func _update_night_glow() -> void:
 		_halos.visible = _night > 0.03 and _gfx_halo > 0
 	if _shafts != null:
 		_shafts.visible = _night > 0.03 and _gfx_shafts > 0
-
-
 func add_tile(key: String, features: Array) -> void:
 	remove_tile(key)
 	var segs: Array = []
@@ -138,6 +118,8 @@ func add_tile(key: String, features: Array) -> void:
 		if not TileBuilder.ROAD_CLASSES.has(highway):
 			continue
 		var major := TileBuilder.MAJOR_ROADS.has(highway)
+		var bv := str(tags.get("bridge", "")).strip_edges().to_lower()
+		var is_b := bv != "" and bv != "no"
 		var geometry: Array = f.get("geometry", [])
 		if geometry.size() < 2:
 			continue
@@ -153,31 +135,23 @@ func add_tile(key: String, features: Array) -> void:
 				var dz := p.z - prev.z
 				var length := sqrt(dx * dx + dz * dz)
 				if length >= 2.0:
-					segs.append({"ax": prev.x, "az": prev.z, "bx": p.x, "bz": p.z, "dx": dx / length, "dz": dz / length, "len": length, "half": half, "major": major})
+					segs.append({"ax": prev.x, "az": prev.z, "bx": p.x, "bz": p.z, "dx": dx / length, "dz": dz / length, "len": length, "half": half, "major": major, "bridge": is_b})
 			prev = p
 	_roads[key] = segs
 	_dirty = true
-
-
 func remove_tile(key: String) -> void:
 	if _roads.has(key):
 		_roads.erase(key)
 		_dirty = true
-
-
 func set_night(f: float) -> void:
 	_night = clampf(f, 0.0, 1.0)
 	_update_night_glow()
-
-
 func update(_delta: float, player_pos: Vector3, night: float) -> void:
 	if absf(night - _night) > 0.001:
 		set_night(night)
 	var moved := _center.x == INF or Vector2(player_pos.x - _center.x, player_pos.z - _center.z).length() > REBUILD_MOVE
 	if _dirty or moved:
 		_build(player_pos)
-
-
 func _build(player_pos: Vector3) -> void:
 	if _node != null:
 		_node.queue_free()
@@ -197,6 +171,7 @@ func _build(player_pos: Vector3) -> void:
 	_dirty = false
 	lamps_built = 0
 	signs_built = 0
+	_lamp_pts.clear()
 	_pv = PackedVector3Array()
 	_pn = PackedVector3Array()
 	_pc = PackedColorArray()
@@ -208,6 +183,8 @@ func _build(player_pos: Vector3) -> void:
 	for key in _roads:
 		for seg in _roads[key]:
 			if not bool(seg["major"]):
+				continue
+			if bool(seg.get("bridge", false)):
 				continue
 			var ax: float = float(seg["ax"])
 			var az: float = float(seg["az"])
@@ -225,7 +202,6 @@ func _build(player_pos: Vector3) -> void:
 			var pz := dx
 			var phase := float(absi(hash("%d_%d|sl" % [int(ax), int(az)])) % 100) * 0.01 * LAMP_SPACING
 			var base_h := absi(hash("%d_%d|%d_%d" % [int(ax), int(az), int(bx), int(bz)]))
-			# Street lamps along the main road, alternating sides.
 			var s := phase
 			while s < length and lamps_built < LAMP_MAX:
 				var h := absi(hash("%d|%d" % [base_h, int(s * 2.0)]))
@@ -238,7 +214,6 @@ func _build(player_pos: Vector3) -> void:
 					_add_lamp(lx, lz, -px * side, -pz * side)
 					lamps_built += 1
 				s += LAMP_SPACING
-			# Signboards beside the main road.
 			var ss := 60.0 + phase
 			while ss < length and signs_built < SIGN_MAX:
 				var h2 := absi(hash("%d|sg%d" % [base_h, int(ss)]))
@@ -256,11 +231,23 @@ func _build(player_pos: Vector3) -> void:
 	_pools = _add_mesh("LightPools", _lv, _ln, PackedColorArray(), _m_pool, false)
 	_halos = _add_mesh("LampHalos", _gv, _gn, PackedColorArray(), _m_halo, false)
 	_shafts = _add_mesh("LightShafts", _sv, _sn, PackedColorArray(), _m_shaft, false)
+	if not _lamp_pts.is_empty():
+		var lb := StaticBody3D.new()
+		lb.name = "LampColliders"
+		lb.collision_layer = 1
+		lb.collision_mask = 0
+		for lp in _lamp_pts:
+			var lcs := CollisionShape3D.new()
+			var lcy := CylinderShape3D.new()
+			lcy.radius = 0.2
+			lcy.height = LAMP_H
+			lcs.shape = lcy
+			lcs.position = Vector3(float(lp.x), LAMP_H * 0.5, float(lp.y))
+			lb.add_child(lcs)
+		_node.add_child(lb)
 	if _gfx_trees > 0 and _roads.size() > 0:
 		_build_road_trees(player_pos, r2)
 	_update_night_glow()
-
-
 func _add_mesh(mesh_name: String, v: PackedVector3Array, n: PackedVector3Array, c: PackedColorArray, mat: Material, shadows: bool) -> MeshInstance3D:
 	if v.is_empty():
 		return null
@@ -279,8 +266,6 @@ func _add_mesh(mesh_name: String, v: PackedVector3Array, n: PackedVector3Array, 
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadows else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_node.add_child(mi)
 	return mi
-
-
 func _quad(v: PackedVector3Array, n: PackedVector3Array, c: PackedColorArray, p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, normal: Vector3, col: Color) -> void:
 	v.append(p0)
 	v.append(p1)
@@ -292,8 +277,6 @@ func _quad(v: PackedVector3Array, n: PackedVector3Array, c: PackedColorArray, p0
 		n.append(normal)
 		if not c.is_empty():
 			c.append(col)
-
-
 func _box(v: PackedVector3Array, n: PackedVector3Array, c: PackedColorArray, cx: float, cy: float, cz: float, sx: float, sy: float, sz: float, col: Color) -> void:
 	var hx := sx * 0.5
 	var hy := sy * 0.5
@@ -309,16 +292,13 @@ func _box(v: PackedVector3Array, n: PackedVector3Array, c: PackedColorArray, cx:
 	_quad(v, n, c, Vector3(x1, y0, z1), Vector3(x1, y1, z1), Vector3(x1, y1, z0), Vector3(x1, y0, z0), Vector3(1, 0, 0), col)
 	_quad(v, n, c, Vector3(x0, y0, z0), Vector3(x0, y1, z0), Vector3(x0, y1, z1), Vector3(x0, y0, z1), Vector3(-1, 0, 0), col)
 	_quad(v, n, c, Vector3(x0, y1, z1), Vector3(x0, y1, z0), Vector3(x1, y1, z0), Vector3(x1, y1, z1), Vector3(0, 1, 0), col)
-
-
-## One street lamp: pole, arm toward the road, lamp head and a light pool.
 func _add_lamp(x: float, z: float, arm_x: float, arm_z: float) -> void:
+	_lamp_pts.append(Vector2(x, z))
 	_box(_pv, _pn, _pc, x, LAMP_H * 0.5, z, 0.20, LAMP_H, 0.20, POLE_COLOR)
 	_box(_pv, _pn, _pc, x + arm_x * 0.8, LAMP_H - 0.12, z + arm_z * 0.8, absf(arm_x) * 1.6 + 0.12, 0.10, absf(arm_z) * 1.6 + 0.12, ARM_COLOR)
 	var hx := x + arm_x * 1.65
 	var hz := z + arm_z * 1.65
 	_box(_hv, _hn, PackedColorArray(), hx, LAMP_H - 0.24, hz, 0.52, 0.16, 0.30, Color(1, 1, 1))
-	# Warm light pool on the road at night (octagon on the ground).
 	var py := 0.17
 	var radius := 4.4
 	var cx := x + arm_x * 2.4
@@ -333,7 +313,6 @@ func _add_lamp(x: float, z: float, arm_x: float, arm_z: float) -> void:
 		for q in 3:
 			_ln.append(Vector3.UP)
 		prev = cur
-	# Additive halo around the lamp head (two crossed quads).
 	var hy := LAMP_H - 0.24
 	var hs := 1.1
 	for ax in 2:
@@ -341,7 +320,6 @@ func _add_lamp(x: float, z: float, arm_x: float, arm_z: float) -> void:
 		var dz := hs if ax == 0 else 0.0
 		var nrm := Vector3(0, 0, 1) if ax == 0 else Vector3(1, 0, 0)
 		_quad(_gv, _gn, PackedColorArray(), Vector3(hx - dx, hy - 0.55, hz - dz), Vector3(hx - dx, hy + 0.55, hz - dz), Vector3(hx + dx, hy + 0.55, hz + dz), Vector3(hx + dx, hy - 0.55, hz + dz), nrm, Color(1, 1, 1))
-	# Light shaft: six-sided additive cone from the lamp head to the road.
 	var base_y := 1.0
 	var r_bot := 1.9
 	var r_top := 0.22
@@ -357,10 +335,6 @@ func _add_lamp(x: float, z: float, arm_x: float, arm_z: float) -> void:
 		var nrm2 := Vector3(cos(am), 0.25, sin(am)).normalized()
 		_quad(_sv, _sn, PackedColorArray(), b0, t0, t1, b1, nrm2, Color(1, 1, 1))
 		k += 1
-
-
-## Instanced roadside trees (one MultiMesh) placed beside main roads, never on
-## the carriageway: offset = road half width + 2.4 m.
 func _build_road_trees(player_pos: Vector3, r2: float) -> void:
 	if _tree_mesh == null:
 		_tree_mesh = _make_tree_mesh()
@@ -372,6 +346,8 @@ func _build_road_trees(player_pos: Vector3, r2: float) -> void:
 			if xforms.size() >= cap:
 				break
 			if not bool(seg["major"]):
+				continue
+			if bool(seg.get("bridge", false)):
 				continue
 			var ax: float = float(seg["ax"])
 			var az: float = float(seg["az"])
@@ -391,7 +367,7 @@ func _build_road_trees(player_pos: Vector3, r2: float) -> void:
 				var tz := az + dz * s + pz * side * off
 				var qx := tx - player_pos.x
 				var qz := tz - player_pos.z
-				if qx * qx + qz * qz <= r2:
+				if qx * qx + qz * qz <= r2 and (road_index == null or road_index.clear_of_roads(tx, tz, 1.5, 0.3)):
 					var sc := 0.82 + float(h % 40) * 0.012
 					var basis := Basis(Vector3.UP, float(h % 360) * 0.01745).scaled(Vector3(sc, sc, sc))
 					xforms.append(Transform3D(basis, Vector3(tx, 0.0, tz)))
@@ -410,9 +386,6 @@ func _build_road_trees(player_pos: Vector3, r2: float) -> void:
 	_trees_mi.multimesh = mm
 	_trees_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_node.add_child(_trees_mi)
-
-
-## Low-poly tree (trunk + two-tier crown), about 26 triangles, vertex colours.
 func _make_tree_mesh() -> ArrayMesh:
 	var v := PackedVector3Array()
 	var n := PackedVector3Array()
@@ -464,10 +437,6 @@ func _make_tree_mesh() -> ArrayMesh:
 	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	am.surface_set_material(0, _m_tree)
 	return am
-
-
-## One signboard: two posts and a coloured board with a pale text strip,
-## facing along the road (two-sided so it is seen from both directions).
 func _add_sign(x: float, z: float, dx: float, dz: float, px: float, pz: float, h: int) -> void:
 	_box(_pv, _pn, _pc, x + px * 0.75, 1.1, z + pz * 0.75, 0.10, 2.2, 0.10, ARM_COLOR)
 	_box(_pv, _pn, _pc, x - px * 0.75, 1.1, z - pz * 0.75, 0.10, 2.2, 0.10, ARM_COLOR)
