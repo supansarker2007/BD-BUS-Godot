@@ -17,16 +17,21 @@ const MAX_DISTANCE := 46.0
 const MIN_PITCH := 0.04
 const MAX_PITCH := 1.28
 const DRIVER_MODE := 3
-const DRIVER_EYE := Vector3(0.66, 2.70, -4.08)
+const DRIVER_EYE := Vector3(0.62, 2.55, -3.86)
+const DRIVER_PITCH := -0.12
 const MODES := [
 	{"name": "Chase", "distance": 11.0, "pitch": 0.18, "fov": 68.0},
-	{"name": "Far chase", "distance": 21.0, "pitch": 0.34, "fov": 66.0},
-	{"name": "Top view", "distance": 36.0, "pitch": 1.22, "fov": 62.0},
-	{"name": "Driver", "distance": 0.0, "pitch": 0.0, "fov": 76.0},
+	{"name": "Far chase", "distance": 21.0, "pitch": 0.34, "fov": 58.0},
+	{"name": "Top view", "distance": 36.0, "pitch": 1.22, "fov": 55.0},
+	{"name": "Driver", "distance": 0.0, "pitch": 0.0, "fov": 102.0},
 ]
 
 func _ready() -> void:
 	current = true
+	# Horizontal FOV (KEEP_WIDTH): the same view on a 16:9 and a 20:9 phone.
+	# The old vertical FOV of 68 was about 101-112 degrees wide and made the
+	# world feel much faster than the HUD speed.
+	keep_aspect = Camera3D.KEEP_WIDTH
 	fov = 68.0
 	near = 0.12
 	far = 6000.0
@@ -71,7 +76,7 @@ func view_name() -> String:
 func _apply_mode() -> void:
 	orbit_yaw = 0.0
 	head_yaw = 0.0
-	head_pitch = 0.0
+	head_pitch = DRIVER_PITCH if _mode == DRIVER_MODE else 0.0
 	var mode: Dictionary = MODES[_mode]
 	distance = float(mode["distance"])
 	pitch = float(mode["pitch"])
@@ -112,7 +117,7 @@ func _process(delta: float) -> void:
 func _process_driver(delta: float) -> void:
 	if not _dragging and _idle > 2.2:
 		head_yaw = lerp_angle(head_yaw, 0.0, clampf(delta * 1.5, 0.0, 1.0))
-		head_pitch = lerpf(head_pitch, 0.0, clampf(delta * 1.5, 0.0, 1.0))
+		head_pitch = lerpf(head_pitch, DRIVER_PITCH, clampf(delta * 1.5, 0.0, 1.0))
 	var eye: Vector3 = target.global_transform * DRIVER_EYE
 	var ry = target.get("ride_y")
 	if ry != null:
