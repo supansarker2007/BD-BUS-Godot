@@ -1,13 +1,12 @@
 extends "res://scripts/bus_look.gd"
-## Akota Paribahan — Local bus. Own paint, stripe, lettering, front, rear and lamp layout.
+## Akota Paribahan — model script (v0.16.0).
+## Owns the look of this bus: the body style and colours come from its own
+## design file (design.gd). The shared shape builder is scripts/bus_look.gd
+## with scripts/bus_shell.gd, bus_details.gd and bus_interior.gd.
 ## The physics and the gears stay in the shared controller scripts/bus.gd.
 
+const Design = preload("res://buses/akota/design.gd")
+
+
 func _design() -> Dictionary:
-	return {
-		"operator": "Akota", "lettering": "AKOTA", "cls": "Local bus",
-		"front": "flat", "rear": "grille", "lamps": "round", "mirror": "city",
-		"roof_style": "flat", "deco": "double", "drive_style": "city",
-		"paint": Color(0.06, 0.46, 0.34), "paint2": Color(0.04, 0.28, 0.20), "roof": Color(0.90, 0.89, 0.84),
-		"stripe1": Color(0.96, 0.80, 0.16), "stripe2": Color(0.76, 0.12, 0.10), "letter_color": Color(1.00, 0.97, 0.86),
-		"seat": Color(0.30, 0.26, 0.20), "dest": "MIRPUR", "seat_rows": 11,
-	}
+	return Design.data()

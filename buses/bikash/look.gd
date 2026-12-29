@@ -1,13 +1,12 @@
 extends "res://scripts/bus_look.gd"
-## Bikash — City bus. Own paint, stripe, lettering, front, rear and lamp layout.
+## Bikash Paribahan — model script (v0.16.0).
+## Owns the look of this bus: the body style and colours come from its own
+## design file (design.gd). The shared shape builder is scripts/bus_look.gd
+## with scripts/bus_shell.gd, bus_details.gd and bus_interior.gd.
 ## The physics and the gears stay in the shared controller scripts/bus.gd.
 
+const Design = preload("res://buses/bikash/design.gd")
+
+
 func _design() -> Dictionary:
-	return {
-		"operator": "Bikash", "lettering": "BIKASH", "cls": "City bus",
-		"front": "flat", "rear": "vent", "lamps": "round", "mirror": "city",
-		"roof_style": "flat", "deco": "double", "drive_style": "city",
-		"paint": Color(0.080, 0.420, 0.680), "paint2": Color(0.040, 0.260, 0.460), "roof": Color(0.920, 0.920, 0.900),
-		"stripe1": Color(0.980, 0.840, 0.200), "stripe2": Color(0.780, 0.120, 0.100), "letter_color": Color(1.000, 0.980, 0.940),
-		"seat": Color(0.240, 0.300, 0.400), "dest": "MOTIJHEEL", "seat_rows": 11,
-	}
+	return Design.data()
