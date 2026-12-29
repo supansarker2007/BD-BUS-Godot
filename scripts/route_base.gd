@@ -45,6 +45,8 @@ var message_time := 0.0
 var _roads: Dictionary = {}      # tile key -> [segments]
 var _real_stops: Array = []      # [{pos, name}] from OSM POI data
 var _poi_tiles: Dictionary = {}  # key -> rec
+var _fuel_stations: Array = []   # v0.15.0 real fuel station POIs [{pos, name, tile}]
+var route_origin: Vector3 = Vector3.ZERO  # v0.15.0 city start for the route stops
 var _poi_queue: Array = []
 var _poi_active := 0
 var _route_built := false
@@ -66,7 +68,7 @@ var _m_sign: StandardMaterial3D
 var _m_beacon: StandardMaterial3D
 func _ready() -> void:
 	_rng.seed = 7072026
-	DirAccess.make_dir_recursive_absolute(CACHE_DIR)
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(CACHE_DIR))
 	_m_pole = StandardMaterial3D.new()
 	_m_pole.vertex_color_use_as_albedo = true
 	_m_pole.roughness = 0.7
@@ -130,11 +132,17 @@ func add_tile(key: String, features: Array) -> void:
 	if stops_served == 0 and stops_skipped == 0:
 		_route_built = false
 	if not _poi_tiles.has(key):
-		var rec := {"done": false}
+		var rec := {"done": false, "key": key}
 		_poi_tiles[key] = rec
 		var cpath := CACHE_DIR + "/" + key + ".json.gz"
 		_poi_queue.append({"url": BASE_URL + "poi/" + key + ".json.gz", "cache": cpath, "rec": rec})
 func remove_tile(key: String) -> void:
+	if _fuel_stations.size() > 0:
+		var keep_f: Array = []
+		for fs in _fuel_stations:
+			if str(fs.get("tile", "")) != key:
+				keep_f.append(fs)
+		_fuel_stations = keep_f
 	if _roads.has(key):
 		_roads.erase(key)
 		if stops_served == 0 and stops_skipped == 0:
@@ -144,7 +152,7 @@ func _build_route() -> void:
 	stops.clear()
 	stop_index = 0
 	_boarding = 0
-	var start := Geo.geo_to_world(START_LAT, START_LON)
+	var start: Vector3 = route_origin if route_origin != Vector3.ZERO else Geo.geo_to_world(START_LAT, START_LON)
 	var segs := _all_segments()
 	if segs.is_empty():
 		return
@@ -267,7 +275,7 @@ func _poll_poi() -> void:
 		_poi_active += 1
 		var req := HTTPRequest.new()
 		req.timeout = 20.0
-		req.use_threads = true
+		req.use_threads = false
 		add_child(req)
 		req.request_completed.connect(_on_poi_http.bind(req, item))
 		var err := req.request(str(item["url"]))
@@ -311,6 +319,10 @@ func _parse_poi(text: String, rec: Dictionary) -> void:
 		if not (t is Dictionary):
 			continue
 		var ty := str(t.get("type", "")).to_lower()
+		if ty.contains("fuel") or ty.contains("petrol") or ty.contains("filling") or ty.contains("gas_station") or ty.contains("service_station"):
+			var fwp := Geo.geo_to_world(float(p.get("lat", 0.0)), float(p.get("lon", 0.0)))
+			_fuel_stations.append({"pos": Vector3(fwp.x, 0.0, fwp.z), "name": _clean_name(t), "tile": str(rec.get("key", ""))})
+			continue
 		if not (ty.contains("bus_stop") or ty.contains("bus_station")):
 			continue
 		var nm := _clean_name(t)
