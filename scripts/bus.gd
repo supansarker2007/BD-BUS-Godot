@@ -1,15 +1,4 @@
 extends VehicleBody3D
-## Real bus physics on Godot's raycast vehicle (VehicleBody3D + 4 VehicleWheel3D).
-## Mass, spring/damper suspension, tyre grip per real OSM road surface,
-## speed-sensitive steering, service brake, handbrake, D/N/R selector.
-## Automatic 6-speed gearbox in D: shifts up and down from speed and throttle,
-## gear ratios come from the bus top speed, so the bus reaches its own top
-## speed in 6th gear. R is a slow, strong reverse gear.
-## Bus types: AC coaches (220+ km/h), good non-AC company buses (180+ km/h)
-## and local / city buses (140+ km/h). AC and company buses gain speed faster.
-## Forward is -Z. Origin is on the ground under the bus centre.
-## One shared controller for all buses: the look and the specs live in
-## res://buses/<id>/ (bus.tscn, look.gd, paint.tres, spec.cfg).
 
 const WHEEL_RADIUS := 0.52
 const WHEEL_CIRC := TAU * WHEEL_RADIUS
@@ -32,39 +21,44 @@ const SHIFT_TIME_DOWN := 0.30
 const GEAR_SPREAD := 1.40
 const REVERSE_TOP_KMH := 22.0
 const GEAR_EFF := 0.88
-# Air drag and rolling resistance coefficients (used for all bus types).
 const AIR_DRAG := 0.24
 const STEER_LOW := 0.52
 const STEER_HIGH := 0.10
 const STEER_RATE := 1.9
 const STEER_RATE_HIGH := 0.75
 const STEER_RETURN_GAIN := 1.35
-# Body lean on the model: weight transfer the player can feel.
 const ROLL_K := 0.016
 const PITCH_K := 0.010
 const MAX_ROLL := 0.075
 const MAX_PITCH := 0.055
 const LEAN_SMOOTH := 5.0
 const GROUND_Y := 0.07
+const SurfaceRide := preload("res://scripts/surface_ride.gd")
+const VP := preload("res://scripts/vehicle_physics.gd")
+var ride_dist := 0.0
+var ride_y := 0.0
+var ride_pitch := 0.0
+var ride_roll := 0.0
+var ride_thud := 0.0
+var ride_rough := 0.0
+var road_info: Dictionary = {}
+var fuel_cut := false
+var _bump_player: AudioStreamPlayer = null
+var _bump_cd := 0.0
+var _thud_hits := 0
 
-## Bus folders: res://buses/<id>/ holds the scene, look, materials and spec.
-## The controller below is shared by all buses (physics, gears, horn).
 const BUS_IDS := ["hea", "hanif", "shyamoli", "ena", "sr", "eagle", "akota", "alhamra",
 	"shahfateh", "sakura", "deshtravels", "soudia", "greenline", "shohag", "bikash", "brtc"]
-## Loaded from res://buses/<id>/spec.cfg (name, kind, top speed, seats, fare,
-## horn, engine sound).
 var BUS_TYPES: Array = []
 
 var road_index: RefCounted = null
 var input_throttle := 0.0
 var input_steer := 0.0
 var handbrake_input := false
-## Selector position: "D" (auto 1..6), "N", or "R".
 var gear := "D"
 var indicator := 0
 var horn_on := false
 
-# Bus type and gearbox state (read by the HUD, the sound and the tests).
 var bus_type_index := 0
 var bus_type_name := ""
 var bus_class := ""
@@ -103,7 +97,6 @@ var _shift_to := 1
 var _mass := 10600.0
 var _engine_brake := 0.0
 
-
 func _ready() -> void:
 	collision_layer = 2
 	collision_mask = 1
@@ -112,16 +105,13 @@ func _ready() -> void:
 	center_of_mass = Vector3(0.0, 0.88, 0.20)
 	can_sleep = false
 	continuous_cd = true
-	# Replace the project default linear damp (0.1), or the bus would lose
-	# speed on its own and never reach the high top speeds of the coaches.
 	linear_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
 	linear_damp = 0.0
 	angular_damp = 0.9
+	_make_bump_player()
 
 	var shape := CollisionShape3D.new()
 	var box := BoxShape3D.new()
-	# Collider bottom sits 1.175 m above the road so the long front overhang
-	# does not hit the surface at the foot of a flyover ramp (see RoadShape).
 	box.size = Vector3(2.42, 2.05, 10.4)
 	shape.shape = box
 	shape.position = Vector3(0.0, 2.20, 0.0)
@@ -160,8 +150,6 @@ func _ready() -> void:
 
 	set_bus_type(bus_type_index)
 
-
-## Reads every bus folder's own spec.cfg and builds the bus list in BUS_IDS order.
 func _load_bus_types() -> void:
 	BUS_TYPES = []
 	for id in BUS_IDS:
@@ -178,8 +166,6 @@ func _load_bus_types() -> void:
 			"eng": float(cfg.get_value("bus", "eng", 80.0)), "horn_hz": cfg.get_value("bus", "horn_hz", [410.0, 516.0]),
 		})
 
-
-## Builds (or swaps) the look of one bus folder. The old look is freed.
 func _set_model(id: String) -> void:
 	if model != null:
 		if model.get_parent() != null:
@@ -199,8 +185,6 @@ func _set_model(id: String) -> void:
 	model = node
 	node.build(wheels)
 
-
-## Switches to a bus folder by id (used by the garage screen).
 func set_bus_by_id(id: String) -> bool:
 	for i in BUS_TYPES.size():
 		if str(BUS_TYPES[i]["id"]) == id:
@@ -208,8 +192,6 @@ func set_bus_by_id(id: String) -> bool:
 			return true
 	return false
 
-
-## Selects a bus type: mass, torque, top speed and all 6 gear ratios follow.
 func set_bus_type(index: int) -> void:
 	if BUS_TYPES.is_empty():
 		_load_bus_types()
@@ -239,23 +221,18 @@ func set_bus_type(index: int) -> void:
 	_mass = float(t["mass"])
 	if is_inside_tree():
 		mass = _mass
-	# Overall ratio in 6th gear puts the engine at MAX_RPM at top speed.
 	var top_ratio := (MAX_RPM * TAU / 60.0) / (top_speed_ms / WHEEL_RADIUS)
 	gear_ratios = []
 	for i in 6:
-		# gear 1 is the lowest (largest ratio), gear 6 is the top gear.
 		gear_ratios.append(top_ratio * pow(GEAR_SPREAD, float(5 - i)))
-	# Reverse: slow top speed, large ratio (strong pull at low speed).
 	reverse_ratio = (MAX_RPM * TAU / 60.0) / ((REVERSE_TOP_KMH / 3.6) / WHEEL_RADIUS)
 	gear_index = 1
 	shifting = false
 	_shift_timer = 0.0
 	bus_rpm = IDLE_RPM
 
-
 func cycle_bus_type() -> void:
 	set_bus_type(bus_type_index + 1)
-
 
 func current_ratio() -> float:
 	if gear == "R":
@@ -264,15 +241,11 @@ func current_ratio() -> float:
 		return float(gear_ratios[clampi(gear_index, 1, 6) - 1])
 	return 0.0
 
-
-## Text for the HUD gear box: "D1".."D6", "N", "R".
 func gear_label() -> String:
 	if gear == "D":
 		return "D%d" % gear_index
 	return gear
 
-
-## Engine torque factor from rpm: pulls well in the middle, falls at redline.
 func _torque_factor(rpm: float) -> float:
 	if rpm <= 1400.0:
 		return lerpf(0.60, 1.0, clampf((rpm - IDLE_RPM) / (1400.0 - IDLE_RPM), 0.0, 1.0))
@@ -280,8 +253,6 @@ func _torque_factor(rpm: float) -> float:
 		return 1.0
 	return lerpf(1.0, 0.78, clampf((rpm - 1850.0) / (MAX_RPM - 1850.0), 0.0, 1.0))
 
-
-## Teleports the bus to a world position (y is ground height) and heading.
 func place(pos: Vector3, heading: float) -> void:
 	global_transform = Transform3D(Basis(Vector3.UP, heading), Vector3(pos.x, GROUND_Y + 0.55, pos.z))
 	linear_velocity = Vector3.ZERO
@@ -293,7 +264,9 @@ func place(pos: Vector3, heading: float) -> void:
 	_long_accel = 0.0
 	_lean_x = 0.0
 	_lean_z = 0.0
+	_ride_reset()
 	if model != null:
+		model.position.y = 0.0
 		model.rotation.x = 0.0
 		model.rotation.z = 0.0
 	gear = "D"
@@ -305,7 +278,6 @@ func place(pos: Vector3, heading: float) -> void:
 	horn_on = false
 	if _horn_player != null:
 		_horn_player.stop()
-
 
 func cycle_gear() -> void:
 	match gear:
@@ -320,13 +292,11 @@ func cycle_gear() -> void:
 	_shift_timer = 0.0
 	gear_change_count += 1
 
-
 func toggle_indicator(side: int) -> void:
 	if indicator == side:
 		indicator = 0
 	else:
 		indicator = side
-
 
 func set_horn(on: bool) -> void:
 	horn_on = on
@@ -337,17 +307,14 @@ func set_horn(on: bool) -> void:
 	elif not on and _horn_player.playing:
 		_horn_player.stop()
 
-
 func is_flipped() -> bool:
 	return global_transform.basis.y.y < 0.2
-
 
 func _begin_shift(to_gear: int) -> void:
 	_shift_to = to_gear
 	shifting = true
 	_shift_timer = SHIFT_TIME_UP if to_gear > gear_index else SHIFT_TIME_DOWN
 	gear_change_count += 1
-
 
 func _physics_process(delta: float) -> void:
 	if wheels.is_empty():
@@ -364,18 +331,15 @@ func _physics_process(delta: float) -> void:
 	var pedal_brake := clampf(-input_throttle, 0.0, 1.0)
 	var steer_input := clampf(input_steer, -1.0, 1.0)
 
-	# Steering angle gets smaller at high speed (like a real bus).
 	var speed_ratio := clampf(absf(forward_speed) / 26.0, 0.0, 1.0)
 	var steer_limit := lerpf(STEER_LOW, STEER_HIGH, speed_ratio * speed_ratio)
 	var target_steering := -steer_input * steer_limit
-	# Smoother at speed: the wheel turns fast when slow and gently when fast.
 	var steer_rate := lerpf(STEER_RATE, STEER_RATE_HIGH, speed_ratio * speed_ratio)
 	if absf(target_steering) < absf(_steering):
 		steer_rate *= STEER_RETURN_GAIN
 	_steering = move_toward(_steering, target_steering, steer_rate * delta)
 	steering = _steering
 
-	# ---- Automatic gearbox (D) ----------------------------------------
 	var ratio := current_ratio()
 	if gear == "D":
 		if shifting:
@@ -385,11 +349,9 @@ func _physics_process(delta: float) -> void:
 				gear_index = clampi(_shift_to, 1, 6)
 				ratio = current_ratio()
 		else:
-			# Engine rpm in the current gear from the road speed.
 			var wheel_rad := forward_speed / WHEEL_RADIUS
 			var rpm_now := absf(wheel_rad) * ratio * 60.0 / TAU
 			if forward_speed < 0.3 and gear_index > 1:
-				# Almost stopped: drop to first gear for the next pull away.
 				gear_index = 1
 				ratio = current_ratio()
 				rpm_now = 0.0
@@ -398,19 +360,16 @@ func _physics_process(delta: float) -> void:
 			elif gear_index > 1 and (rpm_now < SHIFT_DOWN_RPM or (pedal_accel > 0.8 and rpm_now < KICKDOWN_RPM)):
 				_begin_shift(gear_index - 1)
 
-	# ---- Engine torque and force --------------------------------------
 	var engine := 0.0
 	var brake := 0.0
 	var rpm_for_torque := bus_rpm
 	if gear == "D":
 		if shifting:
-			# Clutch open during the shift: no drive, slight engine braking.
 			_engine_brake = lerpf(_engine_brake, 0.0, clampf(delta * 8.0, 0.0, 1.0))
 		elif pedal_accel > 0.01:
 			if forward_speed < -0.4:
 				brake = pedal_accel * MAX_BRAKE
 			else:
-				# Rev limiter: fuel cut at MAX_RPM, so top speed is reached in 6th.
 				var rpm_live := maxf(IDLE_RPM + 200.0 * pedal_accel, absf(forward_speed / WHEEL_RADIUS) * current_ratio() * 60.0 / TAU)
 				if rpm_live < MAX_RPM:
 					engine = pedal_accel * engine_torque * _torque_factor(rpm_live) * current_ratio() * GEAR_EFF / WHEEL_RADIUS
@@ -429,7 +388,9 @@ func _physics_process(delta: float) -> void:
 	else:
 		brake = pedal_brake * MAX_BRAKE
 
-	# Engine braking when the throttle is released and the bus is moving.
+	if fuel_cut:
+		engine = 0.0
+
 	if (gear == "D" and not shifting) or gear == "R":
 		var eb_target := 0.0
 		if pedal_accel < 0.01 and absf(forward_speed) > 0.5:
@@ -438,13 +399,11 @@ func _physics_process(delta: float) -> void:
 		if _engine_brake > 1.0:
 			brake = maxf(brake, _engine_brake * 0.035)
 
-	# Hold the bus when the pedals are released and it is almost stopped.
 	if pedal_accel < 0.01 and pedal_brake < 0.01 and absf(forward_speed) < 0.6:
 		brake = maxf(brake, 70.0)
 	if handbrake_input:
 		brake = maxf(brake, HANDBRAKE)
 
-	# Wheels: front steer, rear drive. Grip follows the real road surface.
 	var contact_surface := "dirt"
 	var any_contact := false
 	var total_wheels := 0
@@ -453,7 +412,6 @@ func _physics_process(delta: float) -> void:
 			total_wheels += 1
 	for i in wheels.size():
 		var w: VehicleWheel3D = wheels[i]
-		# Godot's raycast vehicle moves forward with a negative engine force.
 		w.engine_force = (-engine / float(maxi(1, total_wheels))) if w.use_as_traction else 0.0
 		var wb := brake
 		if handbrake_input and i >= 2:
@@ -469,8 +427,6 @@ func _physics_process(delta: float) -> void:
 				contact_surface = surf
 	current_surface = contact_surface
 
-	# Engine rpm for the sound and the HUD: follows road speed in the gear,
-	# rises with the throttle while launching, and moves toward idle in N.
 	var rpm_target := IDLE_RPM + 200.0 * pedal_accel
 	if gear == "D" and not shifting and any_contact:
 		rpm_target = maxf(rpm_target, absf(forward_speed / WHEEL_RADIUS) * current_ratio() * 60.0 / TAU + 60.0 * pedal_accel)
@@ -482,15 +438,11 @@ func _physics_process(delta: float) -> void:
 		rpm_target = lerpf(rpm_target, IDLE_RPM + 500.0 * pedal_accel, 0.5)
 	bus_rpm = clampf(lerpf(bus_rpm, clampf(rpm_target, IDLE_RPM, MAX_RPM), clampf(delta * 7.0, 0.0, 1.0)), IDLE_RPM, MAX_RPM + 40.0)
 
-	# Rolling resistance and air drag.
 	if any_contact and absf(forward_speed) > 0.15:
 		var roll := Geo.surface_roll(current_surface)
 		apply_central_force(-fwd * signf(forward_speed) * roll * _mass * 9.8)
 	apply_central_force(-linear_velocity * maxf(absf(forward_speed), 1.0) * AIR_DRAG)
 
-	# Weight transfer: lateral and forward acceleration in the bus frame make
-	# the body lean in turns and dive under braking (on the model, so the
-	# wheels stay on the road and the physics stays stable).
 	var acc := (linear_velocity - _last_vel) / maxf(delta, 0.001)
 	_last_vel = linear_velocity
 	var lv: Vector3 = global_transform.basis.inverse() * Vector3(acc.x, 0.0, acc.z)
@@ -501,17 +453,79 @@ func _physics_process(delta: float) -> void:
 	_long_accel = lerpf(_long_accel, clampf(local_z, -7.5, 7.5), k)
 	_lean_z = lerpf(_lean_z, clampf(_lat_accel * ROLL_K, -MAX_ROLL, MAX_ROLL), k)
 	_lean_x = lerpf(_lean_x, clampf(-_long_accel * PITCH_K, -MAX_PITCH, MAX_PITCH), k)
+	_apply_ride(delta, forward_speed)
 	if model != null:
-		model.rotation.x = _lean_x
-		model.rotation.z = _lean_z
+		model.position.y = ride_y
+		model.rotation.x = _lean_x + ride_pitch * VP.RIDE_PITCH_K
+		model.rotation.z = _lean_z + ride_roll * VP.RIDE_ROLL_K
 
-	# Indicator blink.
 	_blink += delta
 	model.set_indicator(indicator, fmod(_blink, 0.8) < 0.4)
 
+func _make_bump_player() -> void:
+	if _bump_player != null:
+		return
+	var rate := 11025
+	var count := int(rate * 0.14)
+	var data := PackedByteArray()
+	data.resize(count * 2)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 90210
+	for i in count:
+		var t := float(i) / float(rate)
+		var env := exp(-t * 38.0)
+		var v := int(clampf((rng.randf_range(-1.0, 1.0) * 0.5 + sin(TAU * 70.0 * t) * 0.6) * env * 0.8, -1.0, 1.0) * 32767.0)
+		data[i * 2] = v & 0xFF
+		data[i * 2 + 1] = (v >> 8) & 0xFF
+	var st := AudioStreamWAV.new()
+	st.format = AudioStreamWAV.FORMAT_16_BITS
+	st.mix_rate = rate
+	st.stereo = false
+	st.data = data
+	_bump_player = AudioStreamPlayer.new()
+	_bump_player.name = "Bump"
+	_bump_player.stream = st
+	_bump_player.volume_db = -8.0
+	add_child(_bump_player)
+
+func _ride_reset() -> void:
+	ride_dist = 0.0
+	ride_y = 0.0
+	ride_pitch = 0.0
+	ride_roll = 0.0
+	ride_thud = 0.0
+	road_info = {}
+
+func _apply_ride(delta: float, forward_speed: float) -> void:
+	ride_dist += absf(forward_speed) * delta
+	if ride_dist > 1000000.0:
+		ride_dist = fmod(ride_dist, 1000.0)
+	road_info = {}
+	if road_index != null and road_index.has_method("info_at"):
+		road_info = road_index.info_at(Vector3(global_position.x, 0.0, global_position.z))
+	var r_surf := current_surface
+	var r_hw := str(road_info.get("highway", "residential"))
+	var r_fly := bool(road_info.get("flyover", false))
+	var r_bridge := bool(road_info.get("bridge", false)) and not r_fly
+	var rp: Dictionary = SurfaceRide.evaluate(ride_dist, r_surf, r_hw, r_bridge, r_fly, forward_speed, delta)
+	var kk := clampf(delta * 12.0, 0.0, 1.0)
+	ride_y = lerpf(ride_y, float(rp["y"]), kk)
+	ride_pitch = lerpf(ride_pitch, float(rp["pitch"]), kk)
+	ride_roll = lerpf(ride_roll, float(rp["roll"]), kk)
+	ride_thud = float(rp["thud"])
+	ride_rough = float(rp["rough"])
+	_bump_cd -= delta
+	if ride_thud > 0.22 and _bump_cd <= 0.0 and absf(forward_speed) > 0.8 and _bump_player != null:
+		_bump_cd = 0.16
+		_thud_hits += 1
+		_bump_player.volume_db = lerpf(-22.0, -5.0, clampf(ride_thud, 0.0, 1.0))
+		_bump_player.pitch_scale = 0.85 + 0.3 * fmod(absf(ride_dist) * 7.31, 1.0)
+		_bump_player.play()
+
+func engine_load() -> float:
+	return clampf(absf(input_throttle) * 0.65 + (bus_rpm / MAX_RPM) * 0.35, 0.0, 1.0)
 
 func _make_horn_stream() -> AudioStreamWAV:
-	# Two-tone bus horn from the bus folder's horn_hz, 0.5 s seamless loop.
 	var rate := 22050
 	var dur := 0.5
 	var count := int(rate * dur)
