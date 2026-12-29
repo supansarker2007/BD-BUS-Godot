@@ -4,7 +4,7 @@ const NpcVehicle = preload("res://scripts/npc_vehicle.gd")
 const MAX_NPC := 25
 const SPAWN_MIN := 45.0
 const SPAWN_MAX := 175.0
-const DESPAWN_DIST := 270.0
+const DESPAWN_DIST := 300.0
 const SPAWN_INTERVAL := 1.2
 const SPAWN_CELL := 64.0
 const STOP_DECEL := 3.0
@@ -13,6 +13,7 @@ const VEHICLE_GAP := 6.0
 const BUS_HALF_LEN := 5.25
 const BUS_HALF_W := 1.25
 const WRECK_TIME := 2.6
+const COOL_TIME := 2.5
 const BEND_ACCEL := 2.4
 const BEND_LOOK := 12.0
 const BARRIER_MARGIN := 0.30
@@ -40,6 +41,7 @@ var spawns_total := 0
 var max_npc := 10
 var _signals: Array = []
 var _signal_tile: Dictionary = {}
+var bus_push := Vector3.ZERO
 func set_max_npc(n: int) -> void:
 	max_npc = clampi(n, 1, MAX_NPC)
 var _m_tail: StandardMaterial3D
@@ -107,6 +109,8 @@ func add_tile(key: String, features: Array) -> void:
 			continue
 		var hs := absi(hash("%s|%d|%d" % [highway, int(pts[0].x * 0.1), int(pts[0].z * 0.1)]))
 		for i in pts.size():
+			if is_b and (i == 0 or i == pts.size() - 1):
+				continue
 			pts[i].y += RoadShape.surface_bump(pts[i].x, pts[i].z, hs)
 		var g0 = geometry[0]
 		var g1 = geometry[geometry.size() - 1]
@@ -259,23 +263,34 @@ func _lane_offset(way: Dictionary, kind: String) -> float:
 	var room := maxf(0.0, half - hw - BARRIER_MARGIN)
 	if bool(way["oneway"]):
 		return minf(half * 0.30, room)
-	return minf(half * 0.45, room)
+	return minf(half * 0.5, room)
 func _room(way: Dictionary, kind: String) -> float:
 	var hw: float = float(Models.SPEC[kind]["hw"])
 	return maxf(0.0, float(way["half"]) - hw - BARRIER_MARGIN)
+func _on_screen(v: Dictionary) -> bool:
+	var c3: Camera3D = get_viewport().get_camera_3d() if is_inside_tree() else null
+	if c3 == null:
+		return false
+	return c3.is_position_in_frustum(Vector3(float(v["x"]), float(v["y"]) + 1.2, float(v["z"])))
 func update(delta: float, player_pos: Vector3, player_vel: Vector3) -> void:
 	var dt := minf(delta, 0.1)
+	bus_push = Vector3.ZERO
 	for v in _vehicles:
+		if float(v.get("cool", 0.0)) > 0.0:
+			v["cool"] = float(v["cool"]) - dt
 		_check_bus_hit(v, player_pos, player_vel)
 	for v in _vehicles:
 		_move_vehicle(v, dt, player_pos)
+	for v in _vehicles:
+		var nn: VehicleBody3D = v["node"]
+		var lp: Vector3 = nn.global_position
+		var lv2: Vector3 = nn.linear_velocity
+		if not (is_finite(lp.x) and is_finite(lp.y) and is_finite(lp.z) and is_finite(lv2.x) and is_finite(lv2.y) and is_finite(lv2.z)):
+			nn.place_body(Vector3(float(v["x"]), float(v["y"]), float(v["z"])), float(v["yaw"]))
 	for v in _vehicles.duplicate():
-		if v.has("dead"):
-			_remove_vehicle(v)
-			continue
 		var dx: float = float(v["x"]) - player_pos.x
 		var dz: float = float(v["z"]) - player_pos.z
-		if dx * dx + dz * dz > DESPAWN_DIST * DESPAWN_DIST:
+		if dx * dx + dz * dz > DESPAWN_DIST * DESPAWN_DIST and not _on_screen(v):
 			_remove_vehicle(v)
 	_spawn_timer -= dt
 	if _spawn_timer <= 0.0:
@@ -462,7 +477,7 @@ func _update_vehicle_visual(v: Dictionary, delta: float, snap: bool) -> void:
 	var wheels: Array = v["wheels"]
 	for i in wheels.size():
 		var pivot: Node3D = wheels[i]
-		pivot.rotation = Vector3(float(v["wl"]) , steer_angle if bool(ws[i][2]) else 0.0, 0.0)
+		pivot.rotation = Vector3(float(v["wl"]), steer_angle if bool(ws[i][2]) else 0.0, 0.0)
 	var snd: AudioStreamPlayer3D = v["sound"]
 	if snd != null:
 		var base_speed: float = float(spec["speed"])
@@ -505,7 +520,9 @@ func _move_vehicle(v: Dictionary, delta: float, player_pos: Vector3) -> void:
 	v["near"] = sqrt(ndx * ndx + ndz * ndz)
 	var surf: String = str(way["surface"])
 	if road_index != null:
-		surf = road_index.surface_at(Vector3(x, 0.0, z))
+		var ri: Dictionary = road_index.info_at(Vector3(x, 0.0, z))
+		if bool(ri.get("on", false)):
+			surf = str(ri["surface"])
 	v["surface"] = surf
 	var grip := Geo.surface_grip(surf)
 	var base: float = float(spec["speed"]) * clampf(0.55 + 0.35 * grip, 0.55, 1.15)
@@ -565,12 +582,12 @@ func _move_vehicle(v: Dictionary, delta: float, player_pos: Vector3) -> void:
 				target = minf(target, sqrt(2.0 * STOP_DECEL * stop_gap))
 			else:
 				target = 0.0
-	var max_av := maxf(0.0, _room(way, kind) - float(v["lane"]))
+	var max_av := maxf(0.0, _room(way, kind) * 2.0)
 	var avoid_target := 0.0
-	if gap < 15.0 and obstacle_side != 0.0 and max_av > 0.4:
-		avoid_target = -obstacle_side * minf(1.0, max_av)
-		if gap < 10.0 and gap > 2.0:
-			target = maxf(target, 2.0)
+	if gap < 20.0 and obstacle_side != 0.0 and max_av > 0.4:
+		avoid_target = -obstacle_side * minf(1.6, max_av)
+		if gap < 12.0 and gap > -1.0:
+			target = maxf(target, 1.8)
 	v["avoid"] = move_toward(float(v["avoid"]), avoid_target, 1.4 * delta)
 	var look := clampf(4.5 + speed * 0.55, 4.5, 13.0)
 	var s_look := minf(s + look, wlen)
@@ -611,17 +628,14 @@ func _move_vehicle(v: Dictionary, delta: float, player_pos: Vector3) -> void:
 	v["s"] = s + maxf(0.0, speed_fwd) * delta
 	if float(v["s"]) >= wlen:
 		_advance_way(v, way, dir)
-		if v.has("dead"):
-			_remove_vehicle(v)
-			return
 		var w2: Dictionary = _ways[int(v["way"])]
 		var p2 := _sample(w2, int(v["dir"]), 0.2, float(v["lane"]))
-		node.place_body(Vector3(float(p2["x"]), float(p2["y"]), float(p2["z"])), atan2(-float(p2["dx"]) , -float(p2["dz"])))
+		node.place_body(Vector3(float(p2["x"]), float(p2["y"]), float(p2["z"])), atan2(-float(p2["dx"]), -float(p2["dz"])))
 		v["s"] = 0.2
-		v["pyaw"] = atan2(-float(p2["dx"]) , -float(p2["dz"]))
+		v["pyaw"] = atan2(-float(p2["dx"]), -float(p2["dz"]))
 	_update_vehicle_visual(v, delta, false)
 func _check_bus_hit(v: Dictionary, player_pos: Vector3, player_vel: Vector3) -> void:
-	if float(v["wreck"]) > 0.0 or v.has("dead"):
+	if float(v["wreck"]) > 0.0 or float(v.get("cool", 0.0)) > 0.0:
 		return
 	var kind: String = str(v["kind"])
 	var half_l: float = float(Models.SPEC[kind]["hl"])
@@ -667,6 +681,9 @@ func _start_wreck(v: Dictionary, player_pos: Vector3, player_vel: Vector3) -> vo
 	if pm > 7.5:
 		px = px / pm * 7.5
 		pz = pz / pm * 7.5
+	var bmag := clampf(0.9 + float(v["speed"]) * 0.35 + bs * 0.25, 0.8, 3.2)
+	bus_push += Vector3(-dx * bmag, 0.0, -dz * bmag)
+	v["cool"] = COOL_TIME
 	v["push_x"] = px
 	v["push_z"] = pz
 	v["spin"] = 0.55 if _rng.randf() < 0.5 else -0.55
@@ -701,7 +718,28 @@ func _update_wreck(v: Dictionary, delta: float) -> void:
 	if snd != null and snd.playing:
 		snd.stop()
 	if float(v["wreck"]) <= 0.0:
-		v["dead"] = true
+		_finish_wreck(v)
+func _finish_wreck(v: Dictionary) -> void:
+	v["wreck"] = 0.0
+	v["push_x"] = 0.0
+	v["push_z"] = 0.0
+	v["spin"] = 0.0
+	var w: Dictionary = _ways[int(v["way"])]
+	var node: VehicleBody3D = v["node"]
+	if str(w["tile"]) == "" or not node.built:
+		return
+	var kind: String = str(v["kind"])
+	v["lane"] = _lane_offset(w, kind)
+	v["avoid"] = 0.0
+	var sp := _sample(w, int(v["dir"]), clampf(float(v["s"]), 0.2, float(w["length"]) - 0.2), float(v["lane"]))
+	var nyaw := atan2(-float(sp["dx"]), -float(sp["dz"]))
+	v["x"] = float(sp["x"])
+	v["y"] = float(sp["y"])
+	v["z"] = float(sp["z"])
+	v["yaw"] = nyaw
+	v["pyaw"] = nyaw
+	v["speed"] = 0.0
+	node.place_body(Vector3(float(sp["x"]), float(sp["y"]), float(sp["z"])), nyaw)
 func _best_turn_dot(node_key: String, cur_way: int, cur_dir: int, cur_dx: float, cur_dz: float) -> float:
 	var best := 1.0
 	var list: Array = _adj.get(node_key, [])
@@ -739,9 +777,6 @@ func _advance_way(v: Dictionary, way: Dictionary, dir: int) -> void:
 		if dot > -0.25:
 			options.append([wid, d, dot])
 	if options.is_empty():
-		if bool(way["oneway"]):
-			v["dead"] = true
-			return
 		v["s"] = 0.0
 		v["dir"] = -dir
 		v["lane"] = _lane_offset(way, kind)
