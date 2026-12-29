@@ -1,13 +1,9 @@
 extends RefCounted
-## Spatial lookup of real OSM road segments for fast surface queries under
-## the bus wheels. Segments come from the same tile features as the road mesh.
-## Grid cells are 64 m. Each tile adds its segments and removes them on unload.
 
 const CELL := 64.0
 
 var _cells: Dictionary = {}
 var _cells_by_tile: Dictionary = {}
-
 
 func add_tile(tile_key: String, features: Array) -> void:
 	if _cells_by_tile.has(tile_key):
@@ -26,6 +22,9 @@ func add_tile(tile_key: String, features: Array) -> void:
 		if geometry.size() < 2:
 			continue
 		var surface := Geo.classify_surface(tags)
+		var bv := str(tags.get("bridge", "")).to_lower()
+		var is_bridge := bv == "yes" or bv == "viaduct"
+		var is_flyover := bv == "flyover" or (bv != "" and int(str(tags.get("layer", "0"))) >= 1)
 		var half := Geo.road_width(tags) * 0.5
 		var last := Vector3.INF
 		for g in geometry:
@@ -37,11 +36,10 @@ func add_tile(tile_key: String, features: Array) -> void:
 				var seg := p - last
 				var length_sq := seg.x * seg.x + seg.z * seg.z
 				if length_sq >= 0.01:
-					var rec := {"t": tile_key, "ax": last.x, "az": last.z, "bx": p.x, "bz": p.z, "abx": seg.x, "abz": seg.z, "ab_len2": length_sq, "half": half, "surface": surface}
+					var rec := {"t": tile_key, "ax": last.x, "az": last.z, "bx": p.x, "bz": p.z, "abx": seg.x, "abz": seg.z, "ab_len2": length_sq, "half": half, "surface": surface, "highway": highway, "bridge": is_bridge, "flyover": is_flyover}
 					_register(rec, touched)
 			last = p
 	_cells_by_tile[tile_key] = touched.keys()
-
 
 func remove_tile(tile_key: String) -> void:
 	if not _cells_by_tile.has(tile_key):
@@ -59,7 +57,6 @@ func remove_tile(tile_key: String) -> void:
 			_cells[cell] = keep
 	_cells_by_tile.erase(tile_key)
 
-
 func _register(rec: Dictionary, touched: Dictionary) -> void:
 	var reach: float = float(rec["half"]) + 0.4
 	var min_x := floorf((minf(rec["ax"], rec["bx"]) - reach) / CELL)
@@ -74,14 +71,12 @@ func _register(rec: Dictionary, touched: Dictionary) -> void:
 				_cells[cell] = []
 			_cells[cell].append(rec)
 
-
-## Returns the road surface class under a world position ("dirt" off road).
-func surface_at(pos: Vector3) -> String:
+func info_at(pos: Vector3) -> Dictionary:
 	var cell := Vector2i(int(floorf(pos.x / CELL)), int(floorf(pos.z / CELL)))
+	var out := {"surface": "dirt", "highway": "road", "bridge": false, "flyover": false}
 	if not _cells.has(cell):
-		return "dirt"
+		return out
 	var best := INF
-	var result := "dirt"
 	for rec in _cells[cell]:
 		var apx: float = pos.x - float(rec["ax"])
 		var apz: float = pos.z - float(rec["az"])
@@ -92,5 +87,11 @@ func surface_at(pos: Vector3) -> String:
 		var margin := dist - float(rec["half"])
 		if margin <= 0.4 and margin < best:
 			best = margin
-			result = str(rec["surface"])
-	return result
+			out["surface"] = str(rec["surface"])
+			out["highway"] = str(rec.get("highway", "road"))
+			out["bridge"] = bool(rec.get("bridge", false))
+			out["flyover"] = bool(rec.get("flyover", false))
+	return out
+
+func surface_at(pos: Vector3) -> String:
+	return str(info_at(pos)["surface"])
