@@ -1,23 +1,15 @@
 extends "res://scripts/main_env.gd"
-## BD BUS — native Android game on the real OpenStreetMap road map of Bangladesh.
-## Loads road tiles on demand from the BD-BUS map-data folder, builds the 3D
-## roads and markings, and drives a real bus with raycast wheel physics.
-## Sky, light and time of day live in scripts/main_env.gd (base script).
-
 const START_LAT := 23.818502
 const START_LON := 90.414495
 const TILE_RADIUS := 1
 const STREAM_INTERVAL := 0.35
 const GROUND_Y := 0.07
-
-## Real 1.72 m human figure beside the start road for scale checks.
+const Cities = preload("res://scripts/cities.gd")
 const HUMAN_HEIGHT := 1.72
-
 var tile_manager: Node
 var cam: Camera3D
 var road_index: RefCounted
 var sound: Node
-
 var _manifest_ok := false
 var _start_key := ""
 var _placed := false
@@ -41,42 +33,62 @@ var _manifest: Dictionary = {}
 var _ui_open := false
 var _last_wrecks := 0
 var _bus_tick := -1
-
-
+var _start_lat := START_LAT
+var _start_lon := START_LON
+var _start_target := Vector2.ZERO
+var _city_name := "Dhaka"
+var _econ = null
+var _summary_ui: CanvasLayer = null
+var _econ_served_seen := 0
+var _econ_money_seen := 0
+var _econ_loops_seen := 0
+var _econ_tick := 0.0
+var _last_econ_msg := ""
+var _econ_msg_timer := 0.0
+var _fuel_mark := Vector3.ZERO
+var _fuel_mark_ok := false
+var _stale: Dictionary = {}
+var _force_npc := 0
+var _npc_fill_timer := 0.0
 func _ready() -> void:
+	for arg in OS.get_cmdline_user_args():
+		var a := str(arg)
+		if a.begins_with("--npc="):
+			_force_npc = clampi(int(a.trim_prefix("--npc=")), 1, 25)
+		elif a.begins_with("--city="):
+			var c: Dictionary = Cities.by_name(a.trim_prefix("--city="))
+			if not c.is_empty():
+				_start_lat = float(c["lat"])
+				_start_lon = float(c["lon"])
+				_city_name = str(c["name"])
+	var st3: Vector3 = Geo.geo_to_world(_start_lat, _start_lon)
+	_start_target = Vector2(st3.x, st3.z)
 	_build_environment()
 	_build_ground()
 	atmosphere = preload("res://scripts/atmosphere.gd").new()
 	atmosphere.name = "Atmosphere"
 	add_child(atmosphere)
-
 	road_index = preload("res://scripts/road_index.gd").new()
 	map_data = preload("res://scripts/map_data.gd").new()
-
 	traffic = preload("res://scripts/traffic.gd").new()
 	traffic.name = "Traffic"
 	traffic.road_index = road_index
 	add_child(traffic)
-
 	world_detail = preload("res://scripts/world_detail.gd").new()
 	world_detail.name = "WorldDetail"
 	add_child(world_detail)
-
 	scenery = preload("res://scripts/scenery.gd").new()
 	scenery.name = "Scenery"
 	add_child(scenery)
-
 	bus = preload("res://scripts/bus.gd").new()
 	bus.name = "Bus"
 	add_child(bus)
 	bus.road_index = road_index
-	bus.place(Geo.geo_to_world(START_LAT, START_LON), 0.0)
-
+	bus.place(Geo.geo_to_world(_start_lat, _start_lon), 0.0)
 	cam = preload("res://scripts/camera_rig.gd").new()
 	cam.name = "CameraRig"
 	add_child(cam)
 	cam.target = bus
-
 	hud = preload("res://scripts/hud.gd").new()
 	hud.name = "HUD"
 	add_child(hud)
@@ -94,8 +106,6 @@ func _ready() -> void:
 	hud.setup_minimap(map_data)
 	hud.map_requested.connect(_on_map_requested)
 	_on_gear_cycled()
-
-	# Garage (pick a bus) and Settings screens.
 	garage_ui = preload("res://scripts/garage_ui.gd").new()
 	garage_ui.name = "GarageUI"
 	add_child(garage_ui)
@@ -107,36 +117,28 @@ func _ready() -> void:
 	add_child(settings_ui)
 	settings_ui.closed.connect(_on_overlay_closed)
 	hud.settings_requested.connect(_on_settings_requested)
-	# Full Bangladesh map screen.
 	map_ui = preload("res://scripts/map_ui.gd").new()
 	map_ui.name = "MapUI"
 	add_child(map_ui)
 	map_ui.closed.connect(_on_map_closed)
 	map_ui.start_here.connect(_on_start_here)
-
-	# Procedural sound: engine, tyres, air brake, gear change, impact, city bed.
+	map_ui.city_started.connect(_on_city_started)
 	sound = preload("res://scripts/sound.gd").new()
 	sound.name = "Sound"
 	add_child(sound)
 	sound.setup(bus)
-
-	# Roadside detail near the bus only: street lamps and signboards.
 	street_detail = preload("res://scripts/street_detail.gd").new()
 	street_detail.name = "StreetDetail"
 	add_child(street_detail)
-
-	# Route: stops, passengers, fare and stop markers.
 	route = preload("res://scripts/route.gd").new()
 	route.name = "Route"
 	add_child(route)
 	route.bus = bus
 	route.sound = sound
-
 	_setup_bus_lights()
 	hud.time_cycled.connect(_on_time_cycled)
 	_apply_time_of_day(0)
 	hud.set_time_name(str(TIME_PRESETS[0]["name"]))
-
 	tile_manager = preload("res://scripts/tile_manager.gd").new()
 	tile_manager.name = "TileManager"
 	add_child(tile_manager)
@@ -145,43 +147,37 @@ func _ready() -> void:
 	tile_manager.tile_replaced.connect(_on_tile_replaced)
 	tile_manager.tile_failed.connect(_on_tile_failed)
 	tile_manager.start()
-
-	# Apply saved settings now (quality preset, sound volumes, controls).
 	var sd = _sd()
 	if sd != null:
-		# Optional test hook: --preset=N runs the game with a quality preset
-		# without changing the saved settings (used by the headless smoke run).
 		for arg in OS.get_cmdline_user_args():
 			if str(arg).begins_with("--preset="):
 				sd.set_quality(int(str(arg).trim_prefix("--preset=")))
 		sd.changed.connect(_on_settings_changed)
 	_on_settings_changed()
-
-
+	_setup_economy()
+	if _force_npc > 0:
+		traffic.set_max_npc(_force_npc)
+func _setup_economy() -> void:
+	_econ = get_node_or_null("/root/Economy")
+	_summary_ui = preload("res://scripts/summary_ui.gd").new()
+	_summary_ui.name = "SummaryUI"
+	add_child(_summary_ui)
 func _sd():
 	return get_node_or_null("/root/Settings")
-
-
 func _on_settings_changed() -> void:
 	var sd = _sd()
 	if sd != null:
 		sd.apply(self)
-
-
 func _on_garage_requested() -> void:
 	_ui_open = true
 	if hud != null:
 		hud.set_locked(true)
 	garage_ui.open(bus.BUS_TYPES, bus.bus_id)
-
-
 func _on_settings_requested() -> void:
 	_ui_open = true
 	if hud != null:
 		hud.set_locked(true)
 	settings_ui.open(_sd(), self)
-
-
 func _on_map_requested() -> void:
 	if map_ui == null or map_ui.visible:
 		return
@@ -189,17 +185,59 @@ func _on_map_requested() -> void:
 	if hud != null:
 		hud.set_locked(true)
 	map_ui.open(map_data, tile_manager, _manifest, bus.global_position, bus.rotation.y, _placed)
-
-
 func _on_map_closed() -> void:
 	if map_data != null:
 		map_data.prune(_loaded.keys())
 	if hud != null and hud.minimap != null:
 		hud.minimap.invalidate()
 	_on_overlay_closed()
-
-
+func _on_city_started(name: String) -> void:
+	_city_name = name
+func _city_from_pos(pos: Vector3) -> String:
+	var best := ""
+	var best_d := 45000.0
+	for c in Cities.all():
+		var wp: Vector2 = Cities.world_pos(c)
+		var d: float = Vector2(wp.x - pos.x, wp.y - pos.z).length()
+		if d < best_d:
+			best_d = d
+			best = str(c["name"])
+	return best
+func _free_all_tiles() -> void:
+	for key in _loaded.keys():
+		var rec: Dictionary = _loaded[key]
+		_road_total -= int(rec["roads"])
+		road_index.remove_tile(key)
+		rec["node"].queue_free()
+		traffic.remove_tile(key)
+		street_detail.remove_tile(key)
+		route.remove_tile(key)
+		_stale[key] = true
+	_loaded.clear()
+	for key in _loading.keys():
+		_stale[key] = true
+	_loading.clear()
+	if map_data != null:
+		map_data.prune([])
+	if world_detail != null:
+		world_detail.on_tiles_changed([])
+	if scenery != null:
+		scenery.on_tiles_changed([])
+	_current_tile = Vector2i(-9999, -9999)
 func _on_start_here(pos: Vector3, heading: float) -> void:
+	var moved: float = Vector2(pos.x - bus.global_position.x, pos.z - bus.global_position.z).length()
+	if moved > 3000.0:
+		_free_all_tiles()
+		var city_txt := _city_from_pos(pos)
+		if city_txt != "":
+			_city_name = city_txt
+		_start_target = Vector2(pos.x, pos.z)
+		var ll: Vector2 = Geo.world_to_lat_lon(pos)
+		_start_lat = ll.x
+		_start_lon = ll.y
+		if route != null:
+			route.route_origin = Vector3(pos.x, 0.0, pos.z)
+		_fuel_mark_ok = false
 	bus.place(pos, heading)
 	_safe_pos = pos
 	_safe_heading = heading
@@ -210,8 +248,6 @@ func _on_start_here(pos: Vector3, heading: float) -> void:
 	_current_tile = Vector2i(-9999, -9999)
 	_update_streaming(true)
 	_refresh_status()
-
-
 func _on_overlay_closed() -> void:
 	if garage_ui != null and garage_ui.visible:
 		return
@@ -222,22 +258,16 @@ func _on_overlay_closed() -> void:
 	_ui_open = false
 	if hud != null:
 		hud.set_locked(false)
-
-
 func _on_bus_picked(id: String) -> void:
 	if bus.set_bus_by_id(id):
 		_bus_changed()
 	_on_overlay_closed()
-
-
 func _bus_changed() -> void:
 	if hud != null:
 		hud.set_bus_type(bus.bus_type_name)
 		hud.set_gear(bus.gear_label())
 	if route != null and route.has_method("set_bus_type"):
 		route.set_bus_type(bus.bus_type_name)
-
-
 func _on_manifest(manifest: Dictionary) -> void:
 	_manifest_ok = true
 	_manifest = manifest
@@ -246,11 +276,9 @@ func _on_manifest(manifest: Dictionary) -> void:
 	if map_ui != null:
 		map_ui.set_manifest(manifest)
 	world_detail.on_manifest(manifest)
-	_start_key = Geo.tile_key(START_LAT, START_LON, tile_manager.tile_degrees)
+	_start_key = Geo.tile_key(_start_lat, _start_lon, tile_manager.tile_degrees)
 	_update_streaming(true)
 	_refresh_status()
-
-
 func _update_streaming(force: bool) -> void:
 	if not _manifest_ok:
 		return
@@ -276,7 +304,6 @@ func _update_streaming(force: bool) -> void:
 			continue
 		_loading[key] = {"iy": k["iy"], "ix": k["ix"]}
 		tile_manager.request_tile(key)
-	# Unload tiles that are far behind.
 	for key in _loaded.keys():
 		var rec: Dictionary = _loaded[key]
 		if absi(rec["iy"] - iy) > TILE_RADIUS + 1 or absi(rec["ix"] - ix) > TILE_RADIUS + 1:
@@ -291,11 +318,10 @@ func _update_streaming(force: bool) -> void:
 		world_detail.on_tiles_changed(_loaded.keys())
 		scenery.on_tiles_changed(_loaded.keys())
 	_refresh_status()
-
-
 func _on_tile_ready(key: String, features: Array) -> void:
-	# A tile requested by the full map screen (not by 3D streaming): only store
-	# its real geometry for the map; the 3D world builds it later if needed.
+	if _stale.has(key):
+		_stale.erase(key)
+		return
 	if not _loading.has(key):
 		if not _loaded.has(key):
 			map_data.add_tile(key, features)
@@ -306,7 +332,7 @@ func _on_tile_ready(key: String, features: Array) -> void:
 		return
 	_build_tile(key, features, info)
 	if key == _start_key and not _placed:
-		var start := _find_start_on_roads(features)
+		var start := _find_start_on_roads(features, _start_target)
 		if not start.is_empty():
 			bus.place(start["pos"], start["heading"])
 			_safe_pos = start["pos"]
@@ -316,9 +342,6 @@ func _on_tile_ready(key: String, features: Array) -> void:
 			cam.snap()
 			_spawn_human_scale(start["pos"], start["heading"])
 	_refresh_status()
-
-
-## A real map tile arrived after a bundled fallback tile: swap it in.
 func _on_tile_replaced(key: String, features: Array) -> void:
 	if not _loaded.has(key) and not _loading.has(key):
 		map_data.add_tile(key, features)
@@ -335,8 +358,6 @@ func _on_tile_replaced(key: String, features: Array) -> void:
 		route.remove_tile(key)
 		_build_tile(key, features, info)
 	_refresh_status()
-
-
 func _build_tile(key: String, features: Array, info: Dictionary) -> void:
 	var built: Dictionary = TileBuilder.build(features)
 	var node: Node3D = built["node"]
@@ -351,8 +372,6 @@ func _build_tile(key: String, features: Array, info: Dictionary) -> void:
 	_road_total += int(built["roads"])
 	world_detail.on_tiles_changed(_loaded.keys())
 	scenery.on_tiles_changed(_loaded.keys())
-
-
 func _spawn_human_scale(pos: Vector3, heading: float) -> void:
 	if human_scale != null:
 		return
@@ -401,13 +420,9 @@ func _spawn_human_scale(pos: Vector3, heading: float) -> void:
 	fig.rotation.y = heading + 0.6
 	add_child(fig)
 	human_scale = fig
-
-
 func _on_tile_failed(_key: String) -> void:
 	_loading.erase(_key)
 	_refresh_status()
-
-
 func _refresh_status() -> void:
 	if not _manifest_ok:
 		hud.set_status("BD BUS · Loading map ... check internet connection")
@@ -418,18 +433,14 @@ func _refresh_status() -> void:
 		else:
 			hud.set_status("BD BUS · Map error: cannot load tiles. Check internet. Retrying ...")
 		return
-	var text := "BD BUS · Dhaka"
+	var text := "BD BUS · " + _city_name
 	if _placed and _start_road_name != "":
 		text += " · " + _start_road_name
 	text += " · %d roads · %d tiles" % [_road_total, _loaded.size()]
 	if not _loading.is_empty():
 		text += " · loading %d" % _loading.size()
 	hud.set_status(text)
-
-
-## Finds the nearest drivable, real OSM road segment to the start point.
-func _find_start_on_roads(features: Array) -> Dictionary:
-	var target := Geo.geo_to_world(START_LAT, START_LON)
+func _find_start_on_roads(features: Array, target: Vector2) -> Dictionary:
 	var best_score := INF
 	var best := {}
 	for f in features:
@@ -460,9 +471,9 @@ func _find_start_on_roads(features: Array) -> Dictionary:
 			var length_sq := ab.length_squared()
 			if length_sq < 0.01:
 				continue
-			var t := clampf(Vector2(target.x - a.x, target.z - a.z).dot(ab) / length_sq, 0.0, 1.0)
+			var t := clampf(Vector2(target.x - a.x, target.y - a.z).dot(ab) / length_sq, 0.0, 1.0)
 			var p := Vector2(a.x + ab.x * t, a.z + ab.y * t)
-			var dist := p.distance_to(Vector2(target.x, target.z))
+			var dist := p.distance_to(Vector2(target.x, target.y))
 			var score := dist - width * 2.0
 			if score < best_score:
 				best_score = score
@@ -474,8 +485,6 @@ func _find_start_on_roads(features: Array) -> Dictionary:
 					"width": width,
 				}
 	return best
-
-
 func _process(delta: float) -> void:
 	var throttle: float = hud.throttle_output
 	var steer: float = hud.steer_output
@@ -498,8 +507,6 @@ func _process(delta: float) -> void:
 	bus.input_steer = clampf(steer * steer_sens, -1.0, 1.0)
 	bus.handbrake_input = (hud.handbrake_output or Input.is_key_pressed(KEY_SPACE)) and not _ui_open
 	bus.set_horn(hud.horn_output or Input.is_key_pressed(KEY_H))
-
-	# Keep a safe spot to put the bus back on its wheels if it rolls over.
 	_safe_timer += delta
 	if _safe_timer > 1.0 and _placed:
 		_safe_timer = 0.0
@@ -509,21 +516,19 @@ func _process(delta: float) -> void:
 		if bus.is_flipped() or bus.global_position.y < GROUND_Y - 8.0:
 			bus.place(_safe_pos, _safe_heading)
 			cam.snap()
-
-	# Living world around the bus: traffic, buildings, scenery and route.
 	var bus_pos: Vector3 = bus.global_position
 	traffic.update(delta, bus_pos, bus.linear_velocity)
 	scenery.update(bus_pos, _night)
 	street_detail.update(delta, bus_pos, _night)
 	route.update(delta, bus_pos, bus.speed_kmh, _night)
-	# Dashboard GPS minimap: cheap check every frame, redraw only when needed.
 	if hud != null and hud.minimap != null:
 		hud.minimap.update(bus_pos, bus.rotation.y)
-	# Vibration setting: a short buzz when the bus hits a NPC vehicle.
-	if sd != null and bool(sd.get_value("controls", "vibration")) and traffic.wrecks_total != _last_wrecks:
-		Input.vibrate_handheld(55)
+	if traffic.wrecks_total != _last_wrecks:
+		if _econ != null and _placed:
+			_econ.add_collision_damage(1.0)
+		if sd != null and bool(sd.get_value("controls", "vibration")):
+			Input.vibrate_handheld(55)
 	_last_wrecks = traffic.wrecks_total
-	# NPC engine sounds follow the "Traffic" volume slider.
 	if int(Time.get_ticks_msec() / 500) != _bus_tick:
 		_bus_tick = int(Time.get_ticks_msec() / 500)
 		if AudioServer.get_bus_index("Traffic") >= 0:
@@ -535,27 +540,88 @@ func _process(delta: float) -> void:
 		var geo_now := Geo.world_to_lat_lon(bus_pos)
 		var key_now := Geo.tile_key(geo_now.x, geo_now.y, tile_manager.tile_degrees)
 		world_detail.update(delta, bus_pos, key_now)
-
+	_update_economy(delta, bus_pos)
+	if _force_npc > 0 and _manifest_ok:
+		_npc_fill_timer -= delta
+		if _npc_fill_timer <= 0.0:
+			_npc_fill_timer = 0.4
+			var want: int = _force_npc - int(traffic._vehicles.size())
+			if want > 0 and not _loaded.is_empty():
+				traffic.force_spawn(bus_pos, want)
+				hud.set_status("%s · NPC %d" % [hud.get_node_or_null("Status").text if hud.get_node_or_null("Status") != null else "", int(traffic._vehicles.size())])
 	if atmosphere != null:
 		atmosphere.update_camera(cam, -_sun.global_transform.basis.z, _night)
-	# On-screen arrow to the next stop (every frame, smooth).
 	var fwd: Vector3 = -cam.global_transform.basis.z
 	fwd.y = 0.0
 	if fwd.length() > 0.001:
 		hud.set_nav_arrow(route.nav_angle(bus_pos, fwd.normalized()), not route.stops.is_empty())
-
 	_hud_timer += delta
 	if _hud_timer >= 0.12:
 		_hud_timer = 0.0
 		hud.set_speed(bus.speed_kmh, bus.gear_label(), Geo.surface_name(bus.current_surface))
 		hud.set_route(route.nav_text(bus_pos), route.pax_text(), route.msg_text())
-
 	_stream_timer += delta
 	if _stream_timer >= STREAM_INTERVAL:
 		_stream_timer = 0.0
 		_update_streaming(false)
-
-
+func _near_fuel_station(pos: Vector3) -> bool:
+	var stations = route.get("_fuel_stations") if route != null else null
+	if stations == null or not (stations is Array):
+		return false
+	for st in stations:
+		if not (st is Dictionary):
+			continue
+		var sp: Vector3 = st.get("pos", Vector3.ZERO)
+		if Vector2(sp.x - pos.x, sp.z - pos.z).length() < 30.0:
+			return true
+	return false
+func _update_economy(delta: float, bus_pos: Vector3) -> void:
+	var e = _econ
+	if e == null or route == null or not _placed:
+		_fuel_mark_ok = false
+		return
+	var served: int = int(route.served_total)
+	if served > _econ_served_seen:
+		var paid: int = maxi(0, int(route.money) - _econ_money_seen)
+		_econ_money_seen = int(route.money)
+		_econ_served_seen = served
+		if paid > 0:
+			e.add_fare(paid)
+	if _fuel_mark_ok:
+		var d: float = Vector2(bus_pos.x - _fuel_mark.x, bus_pos.z - _fuel_mark.z).length()
+		if d > 0.01 and d < 50.0:
+			e.consume(d, bus.engine_load())
+			e.add_rough_wear(bus.current_surface, d)
+	_fuel_mark = bus_pos
+	_fuel_mark_ok = true
+	bus.fuel_cut = not e.has_fuel()
+	if bus.fuel_cut and e.can_emergency_topup():
+		var r: Dictionary = e.emergency_topup()
+		if bool(r.get("ok", false)):
+			_last_econ_msg = str(r.get("note", ""))
+			_econ_msg_timer = 8.0
+	if float(e.fuel_l) < float(e.TANK_L) * 0.72 and int(e.money) >= int(e.FUEL_PRICE):
+		if _near_fuel_station(bus_pos):
+			var rf: Dictionary = e.refuel_at_pump()
+			if bool(rf.get("ok", false)):
+				_last_econ_msg = str(rf.get("note", ""))
+				_econ_msg_timer = 5.0
+	if int(route.route_loops) > _econ_loops_seen:
+		_econ_loops_seen = int(route.route_loops)
+		var sm: Dictionary = e.finish_day()
+		if _summary_ui != null:
+			_summary_ui.show_summary(sm, e.summary_lines(sm))
+	_econ_tick += delta
+	_econ_msg_timer = maxf(0.0, _econ_msg_timer - delta)
+	if _econ_tick >= 0.5:
+		_econ_tick = 0.0
+		if _summary_ui != null:
+			var line: String = str(e.hud_line())
+			if bus.fuel_cut:
+				line += "  ·  OUT OF FUEL"
+			if _econ_msg_timer > 0.0 and _last_econ_msg != "":
+				line += "  ·  " + _last_econ_msg
+			_summary_ui.set_line(line)
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
@@ -593,47 +659,29 @@ func _unhandled_input(event: InputEvent) -> void:
 				_on_garage_requested()
 			KEY_P:
 				_on_settings_requested()
-
-
 func _on_cycle_camera() -> void:
 	cam.cycle_view()
-
-
 func _on_reset_camera() -> void:
 	cam.reset_view()
-
-
 func _on_zoom(step: float) -> void:
 	cam.zoom(step)
-
-
 func _on_gear_cycled() -> void:
 	if bus != null:
 		bus.cycle_gear()
 		hud.set_gear(bus.gear_label())
-
-
-## BUS button: switch to the next bus type (AC coach, company, local / city).
 func _on_bus_type_cycled() -> void:
 	if bus == null:
 		return
 	bus.cycle_bus_type()
 	_bus_changed()
-
-
 func _on_indicator_changed(side: int) -> void:
 	if bus == null:
 		return
 	bus.toggle_indicator(side)
 	hud.set_indicator(bus.indicator)
-
-
 func _on_horn_changed(on: bool) -> void:
 	if bus != null:
 		bus.set_horn(on)
-
-
-## DOOR button: opens or closes the bus door (needed to serve a stop).
 func _on_door_toggled() -> void:
 	_door_open = not _door_open
 	if route != null:
@@ -642,16 +690,9 @@ func _on_door_toggled() -> void:
 		hud.set_door(_door_open)
 	if sound != null and sound.has_method("play_door_chime"):
 		sound.play_door_chime()
-
-
 func _on_skip_requested() -> void:
 	if route != null:
 		route.skip_stop()
-
-
-## Ground: procedural satellite-style colouring for Bangladesh (green fields,
-## grey-brown city, water) using the same palette as the scenery landcover,
-## plus a tiled near-detail noise so the ground does not smear up close.
 func _build_ground() -> void:
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(70000.0, 70000.0)
@@ -667,9 +708,6 @@ func _build_ground() -> void:
 	mi.position = Vector3(0.0, -0.03, 0.0)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
-
-	# Safety floor under the bus wheels, just below the road surface. The road
-	# mesh itself (tile RoadCollider, trimesh) is the real driving surface.
 	var body := StaticBody3D.new()
 	body.name = "GroundBody"
 	body.collision_layer = 1
