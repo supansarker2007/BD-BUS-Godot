@@ -211,6 +211,12 @@ func _remove_adj(node_key: String, way_id: int) -> void:
 			keep.append(item)
 	_adj[node_key] = keep
 func _sample(way: Dictionary, dir: int, s: float, lateral: float) -> Dictionary:
+	var out: Dictionary = {}
+	_sample_into(way, dir, s, lateral, out)
+	return out
+
+
+func _sample_into(way: Dictionary, dir: int, s: float, lateral: float, out: Dictionary) -> void:
 	var pts: PackedVector3Array = way["pts"]
 	var cum: PackedFloat32Array = way["cum"]
 	var total: float = float(way["length"])
@@ -241,7 +247,13 @@ func _sample(way: Dictionary, dir: int, s: float, lateral: float) -> Dictionary:
 		dy = -dy
 	var lx := dz
 	var lz := -dx
-	return {"x": px + lx * lateral, "y": py, "z": pz + lz * lateral, "dx": dx, "dz": dz, "pitch": atan2(dy, 1.0)}
+	out["x"] = px + lx * lateral
+	out["y"] = py
+	out["z"] = pz + lz * lateral
+	out["dx"] = dx
+	out["dz"] = dz
+	out["pitch"] = atan2(dy, 1.0)
+
 func _end_key(way: Dictionary, dir: int) -> String:
 	return str(way["ekey"]) if dir > 0 else str(way["skey"])
 func _travel_dir(way: Dictionary, dir: int) -> Vector2:
@@ -286,7 +298,9 @@ func update(delta: float, player_pos: Vector3, player_vel: Vector3) -> void:
 		var lv2: Vector3 = nn.linear_velocity
 		if not (is_finite(lp.x) and is_finite(lp.y) and is_finite(lp.z) and is_finite(lv2.x) and is_finite(lv2.y) and is_finite(lv2.z)):
 			nn.place_body(Vector3(float(v["x"]), float(v["y"]), float(v["z"])), float(v["yaw"]))
-	for v in _vehicles.duplicate():
+	# Iterate backwards so removals do not require a copied Array.
+	for i in range(_vehicles.size() - 1, -1, -1):
+		var v: Dictionary = _vehicles[i]
 		var dx: float = float(v["x"]) - player_pos.x
 		var dz: float = float(v["z"]) - player_pos.z
 		if dx * dx + dz * dz > DESPAWN_DIST * DESPAWN_DIST and not _on_screen(v):
@@ -375,7 +389,8 @@ func _spawn_one(player_pos: Vector3, relaxed: bool = false) -> void:
 				"x": float(pos["x"]), "y": float(pos["y"]), "z": float(pos["z"]),
 				"yaw": atan2(-float(pos["dx"]), -float(pos["dz"])), "roll": 0.0,
 				"surface": str(way["surface"]), "wreck": 0.0, "push_x": 0.0, "push_z": 0.0, "spin": 0.0,
-				"wl": 0.0, "near": 999.0,
+				"wl": 0.0, "near": 999.0, "surface_timer": 0.0,
+			"sample_track": {}, "sample_look": {}, "sample_now": {},
 			}
 			_vehicles.append(v)
 			spawns_total += 1
@@ -504,7 +519,8 @@ func _move_vehicle(v: Dictionary, delta: float, player_pos: Vector3) -> void:
 	var z: float = node.global_position.z
 	var s: float = float(v["s"])
 	var wlen: float = float(way["length"])
-	var track := _sample(way, dir, s, 0.0)
+	var track: Dictionary = v["sample_track"]
+	_sample_into(way, dir, s, 0.0, track)
 	var dx: float = float(track["dx"])
 	var dz: float = float(track["dz"])
 	var fwd2: Vector2 = node.forward_2d()
@@ -517,11 +533,13 @@ func _move_vehicle(v: Dictionary, delta: float, player_pos: Vector3) -> void:
 	var ndx: float = player_pos.x - x
 	var ndz: float = player_pos.z - z
 	v["near"] = sqrt(ndx * ndx + ndz * ndz)
-	var surf: String = str(way["surface"])
-	if road_index != null:
+	var surf: String = str(v.get("surface", way["surface"]))
+	v["surface_timer"] = float(v.get("surface_timer", 0.0)) - delta
+	if road_index != null and float(v["surface_timer"]) <= 0.0:
 		var ri: Dictionary = road_index.info_at(Vector3(x, 0.0, z))
 		if bool(ri.get("on", false)):
 			surf = str(ri["surface"])
+		v["surface_timer"] = 0.5
 	v["surface"] = surf
 	var grip := Geo.surface_grip(surf)
 	var base: float = float(spec["speed"]) * clampf(0.55 + 0.35 * grip, 0.55, 1.15)
@@ -592,7 +610,8 @@ func _move_vehicle(v: Dictionary, delta: float, player_pos: Vector3) -> void:
 	var s_look := minf(s + look, wlen)
 	var room := _room(way, kind)
 	var lat_want := clampf(float(v["lane"]) + float(v["avoid"]), -room, room)
-	var tp := _sample(way, dir, s_look, lat_want)
+	var tp: Dictionary = v["sample_look"]
+	_sample_into(way, dir, s_look, lat_want, tp)
 	var tx: float = float(tp["x"]) - x
 	var tz: float = float(tp["z"]) - z
 	var tlen := sqrt(tx * tx + tz * tz)
@@ -602,7 +621,8 @@ func _move_vehicle(v: Dictionary, delta: float, player_pos: Vector3) -> void:
 		var cross := fwd2.x * tdir.y - fwd2.y * tdir.x
 		var tdot := clampf(fwd2.x * tdir.x + fwd2.y * tdir.y, -1.0, 1.0)
 		steer_cmd = clampf(-atan2(cross, tdot) * 1.6, -1.0, 1.0)
-	var nowp := _sample(way, dir, s, lat_want)
+	var nowp: Dictionary = v["sample_now"]
+	_sample_into(way, dir, s, lat_want, nowp)
 	var off_x := x - float(nowp["x"])
 	var off_z := z - float(nowp["z"])
 	var off_len := sqrt(off_x * off_x + off_z * off_z)
