@@ -24,22 +24,25 @@ func _load_tile(key: String) -> Array:
 			var local_data = JSON.parse_string(fixture.get_string_from_utf8())
 			if local_data is Array and not local_data.is_empty():
 				return local_data
-	var req := HTTPRequest.new()
-	req.timeout = 30.0
-	get_root().add_child(req)
-	var err := req.request("https://supansarker2007.github.io/BD-BUS/map-data/%s.json.gz" % key)
-	if err != OK:
+	for attempt in range(3):
+		var req := HTTPRequest.new()
+		req.timeout = 60.0
+		get_root().add_child(req)
+		var err := req.request("https://supansarker2007.github.io/BD-BUS/map-data/%s.json.gz" % key)
+		if err != OK:
+			req.queue_free()
+			continue
+		var response = await req.request_completed
 		req.queue_free()
-		return []
-	var response = await req.request_completed
-	req.queue_free()
-	if int(response[0]) != HTTPRequest.RESULT_SUCCESS or int(response[1]) != 200:
-		return []
-	var raw: PackedByteArray = response[3]
-	if raw.size() > 2 and raw[0] == 0x1f and raw[1] == 0x8b:
-		raw = raw.decompress_dynamic(-1, FileAccess.COMPRESSION_GZIP)
-	var parsed = JSON.parse_string(raw.get_string_from_utf8())
-	return parsed if parsed is Array else []
+		if int(response[0]) != HTTPRequest.RESULT_SUCCESS or int(response[1]) != 200:
+			continue
+		var raw: PackedByteArray = response[3]
+		if raw.size() > 2 and raw[0] == 0x1f and raw[1] == 0x8b:
+			raw = raw.decompress_dynamic(-1, FileAccess.COMPRESSION_GZIP)
+		var parsed = JSON.parse_string(raw.get_string_from_utf8())
+		if parsed is Array and not parsed.is_empty():
+			return parsed
+	return []
 
 func _dist_to_segment(p: Vector3, a: Vector3, b: Vector3) -> float:
 	var ab := Vector2(b.x - a.x, b.z - a.z)
@@ -203,6 +206,9 @@ func _run() -> void:
 			for ep in [bridge_pts[0], bridge_pts[bridge_pts.size() - 1]]:
 				if int(bridge_endpoint_counts.get(RoadShape._bridge_node_key(ep), 0)) > 1:
 					continue
+				# All free bridge-chain terminals have a 10 m ramp approach,
+				# including ends without a ground-road endpoint connection.
+				landing_positions.append(ep)
 				for ground_end in ground_ends:
 					var gp: Vector3 = ground_end["p"]
 					if Vector2(ep.x - gp.x, ep.z - gp.z).length() <= 1.5:
