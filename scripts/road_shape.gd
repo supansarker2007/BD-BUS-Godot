@@ -16,6 +16,8 @@ static func ground_y(x: float, z: float) -> float:
 static func is_bridge(tags: Dictionary) -> bool:
 	var b := str(tags.get("bridge", "")).strip_edges().to_lower()
 	return b == "yes" or b == "viaduct"
+static func is_ground_profile_road(tags: Dictionary) -> bool:
+	return str(tags.get("highway", "")) in ["motorway", "trunk", "primary", "secondary", "tertiary", "motorway_link", "trunk_link", "primary_link", "secondary_link", "tertiary_link", "unclassified", "residential", "living_street", "service", "road", "track", "construction"]
 static func layer_of(tags: Dictionary) -> int:
 	var t := str(tags.get("layer", "0")).strip_edges()
 	if t.is_valid_int():
@@ -155,7 +157,7 @@ static func bridge_profiles(features: Array, context_features: Array = []) -> Di
 				adjacency[b] = []
 			adjacency[a].append(fi)
 			adjacency[b].append(fi)
-		elif str(tags.get("highway", "")) in ["motorway", "trunk", "primary", "secondary", "tertiary", "motorway_link", "trunk_link", "primary_link", "secondary_link", "tertiary_link", "unclassified", "residential", "living_street", "service", "road", "track", "construction"]:
+		elif is_ground_profile_road(tags):
 			var pts := ground_pts(geometry)
 			var half := Geo.road_width(tags) * 0.5
 			if pts.size() >= 2:
