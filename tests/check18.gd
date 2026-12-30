@@ -80,7 +80,7 @@ func _run() -> void:
 		check(built.has("node") and built["node"] is Node3D, "tile %s builds its road mesh" % key)
 		total_bridge_ways += int(built.get("bridges", 0))
 		(built["node"] as Node3D).queue_free()
-		var profiles: Dictionary = RoadShape.bridge_profiles(features)
+		var profiles: Dictionary = built.get("bridge_profiles", {})
 		var ground := _ground_segments(features)
 		var joint_count := 0
 		var ramp_overlap_count := 0
