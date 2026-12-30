@@ -50,7 +50,15 @@ var _fuel_mark_ok := false
 var _stale: Dictionary = {}
 var _force_npc := 0
 var _npc_fill_timer := 0.0
+var _traffic_accum := 0.0
+const TRAFFIC_STEP := 1.0 / 30.0
+var _perf_timer := 0.0
+var _frame_ms_ema := 16.67
+var _boot_start_usec := 0
+var _boot_first_tile_printed := false
+var _boot_first_frame_printed := false
 func _ready() -> void:
+	_boot_start_usec = Time.get_ticks_usec()
 	for arg in OS.get_cmdline_user_args():
 		var a := str(arg)
 		if a.begins_with("--npc="):
@@ -68,6 +76,7 @@ func _ready() -> void:
 	atmosphere = preload("res://scripts/atmosphere.gd").new()
 	atmosphere.name = "Atmosphere"
 	add_child(atmosphere)
+	print("BD_BOOT environment_ms=%.1f" % ((Time.get_ticks_usec() - _boot_start_usec) / 1000.0))
 	road_index = preload("res://scripts/road_index.gd").new()
 	map_data = preload("res://scripts/map_data.gd").new()
 	traffic = preload("res://scripts/traffic.gd").new()
@@ -158,6 +167,8 @@ func _ready() -> void:
 		sd.changed.connect(_on_settings_changed)
 	_on_settings_changed()
 	_setup_economy()
+	print("BD_BOOT world_build_ms=%.1f" % ((Time.get_ticks_usec() - _boot_start_usec) / 1000.0))
+	call_deferred("_boot_log_first_frame")
 	if _force_npc > 0:
 		traffic.set_max_npc(_force_npc)
 func _setup_economy() -> void:
@@ -171,6 +182,8 @@ func _on_settings_changed() -> void:
 	var sd = _sd()
 	if sd != null:
 		sd.apply(self)
+		if hud != null:
+			hud.set_performance_visible(bool(sd.get_value("graphics", "show_performance")))
 func _on_garage_requested() -> void:
 	_ui_open = true
 	if hud != null:
@@ -322,6 +335,9 @@ func _update_streaming(force: bool) -> void:
 		scenery.on_tiles_changed(_loaded.keys())
 	_refresh_status()
 func _on_tile_ready(key: String, features: Array) -> void:
+	if not _boot_first_tile_printed:
+		_boot_first_tile_printed = true
+		print("BD_BOOT first_tile_ms=%.1f tile=%s" % [(Time.get_ticks_usec() - _boot_start_usec) / 1000.0, key])
 	if _stale.has(key):
 		_stale.erase(key)
 		return
@@ -548,6 +564,7 @@ func _find_start_on_roads(features: Array, target: Vector2) -> Dictionary:
 				best = {"pos": Vector3(p.x, 0.0, p.y), "heading": atan2(-dir.x, -dir.y), "name": str(tags.get("name", highway)), "width": width}
 	return best if not best.is_empty() else fallback
 func _process(delta: float) -> void:
+	_frame_ms_ema = lerpf(_frame_ms_ema, delta * 1000.0, 0.08)
 	var throttle: float = hud.throttle_output
 	var steer: float = hud.steer_output
 	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
@@ -579,9 +596,14 @@ func _process(delta: float) -> void:
 			bus.place(_safe_pos, _safe_heading)
 			cam.snap()
 	var bus_pos: Vector3 = bus.global_position
-	traffic.update(delta, bus_pos, bus.linear_velocity)
-	if traffic.bus_push.length_squared() > 0.0001:
-		bus.apply_push(traffic.bus_push)
+	# NPC steering and road queries do not need render-rate updates.
+	_traffic_accum += delta
+	if _traffic_accum >= TRAFFIC_STEP:
+		var traffic_delta := minf(_traffic_accum, 0.10)
+		_traffic_accum = fmod(_traffic_accum, TRAFFIC_STEP)
+		traffic.update(traffic_delta, bus_pos, bus.linear_velocity)
+		if traffic.bus_push.length_squared() > 0.0001:
+			bus.apply_push(traffic.bus_push)
 	scenery.update(bus_pos, _night)
 	street_detail.update(delta, bus_pos, _night)
 	route.update(delta, bus_pos, bus.speed_kmh, _night)
@@ -619,6 +641,11 @@ func _process(delta: float) -> void:
 	fwd.y = 0.0
 	if fwd.length() > 0.001:
 		hud.set_nav_arrow(route.nav_angle(bus_pos, fwd.normalized()), not route.stops.is_empty())
+	_perf_timer += delta
+	if _perf_timer >= 0.25:
+		_perf_timer = 0.0
+		var measured_fps := int(round(1000.0 / maxf(_frame_ms_ema, 1.0)))
+		hud.set_performance_readout(measured_fps, _frame_ms_ema)
 	_hud_timer += delta
 	if _hud_timer >= 0.12:
 		_hud_timer = 0.0
@@ -628,6 +655,13 @@ func _process(delta: float) -> void:
 	if _stream_timer >= STREAM_INTERVAL:
 		_stream_timer = 0.0
 		_update_streaming(false)
+func _boot_log_first_frame() -> void:
+	await RenderingServer.frame_post_draw
+	if not _boot_first_frame_printed:
+		_boot_first_frame_printed = true
+		print("BD_BOOT first_frame_ms=%.1f" % ((Time.get_ticks_usec() - _boot_start_usec) / 1000.0))
+
+
 func _near_fuel_station(pos: Vector3) -> bool:
 	var stations = route.get("_fuel_stations") if route != null else null
 	if stations == null or not (stations is Array):
@@ -761,10 +795,11 @@ func _build_ground() -> void:
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(70000.0, 70000.0)
 	var sh := Shader.new()
-	sh.code = "shader_type spatial;\nuniform float detail_on = 1.0;\nuniform vec3 field_a : source_color = vec3(0.22, 0.34, 0.16);\nuniform vec3 field_b : source_color = vec3(0.36, 0.44, 0.20);\nuniform vec3 field_c : source_color = vec3(0.46, 0.42, 0.22);\nuniform vec3 city_col : source_color = vec3(0.40, 0.38, 0.34);\nuniform vec3 water_col : source_color = vec3(0.13, 0.36, 0.56);\nvarying vec3 wpos;\nfloat hash21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\nfloat vnoise(vec2 p) {\n\tvec2 i = floor(p);\n\tvec2 f = fract(p);\n\tf = f * f * (3.0 - 2.0 * f);\n\treturn mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x), mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);\n}\nvoid vertex() { wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }\nvoid fragment() {\n\tvec2 p = wpos.xz;\n\tfloat n1 = vnoise(p * 0.004);\n\tfloat n2 = vnoise(p * 0.013 + 7.0);\n\tfloat n3 = vnoise(p * 0.21 + 3.0);\n\tvec3 c = mix(field_a, field_b, smoothstep(0.33, 0.67, n1));\n\tc = mix(c, field_c, smoothstep(0.55, 0.82, n2) * 0.55);\n\tfloat strips = smoothstep(0.42, 0.50, abs(fract((p.x * 0.9 + p.y * 0.35) * 0.011 + n1 * 0.8) - 0.5));\n\tc = mix(c, c * 0.86, strips * 0.55);\n\tfloat city = smoothstep(0.60, 0.80, vnoise(p * 0.0022 + 19.0));\n\tc = mix(c, city_col * (0.88 + 0.24 * n3), city * 0.88);\n\tfloat w = smoothstep(0.80, 0.88, vnoise(p * 0.0035 + 41.0));\n\tc = mix(c, water_col, w * 0.80);\n\tif (detail_on > 0.5) {\n\t\tfloat d1 = vnoise(p * 2.3);\n\t\tfloat d2 = vnoise(p * 7.0 + 1.3);\n\t\tfloat near_fade = clamp(1.0 - length(wpos - CAMERA_POSITION_WORLD) * 0.016, 0.0, 1.0);\n\t\tc *= 0.88 + 0.24 * (d1 * 0.55 + d2 * 0.45) * near_fade;\n\t}\n\tALBEDO = c;\n\tROUGHNESS = mix(0.95, 0.22, w);\n\tMETALLIC = 0.0;\n\tSPECULAR = mix(0.15, 0.55, w);\n}\n"
+	sh.code = "shader_type spatial;\nuniform float detail_on = 0.0;\nuniform float simple_mode = 1.0;\nuniform vec3 field_a : source_color = vec3(0.22, 0.34, 0.16);\nuniform vec3 field_b : source_color = vec3(0.36, 0.44, 0.20);\nuniform vec3 field_c : source_color = vec3(0.46, 0.42, 0.22);\nuniform vec3 city_col : source_color = vec3(0.40, 0.38, 0.34);\nuniform vec3 water_col : source_color = vec3(0.13, 0.36, 0.56);\nvarying vec3 wpos;\nfloat hash21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\nfloat vnoise(vec2 p) {\n\tvec2 i = floor(p);\n\tvec2 f = fract(p);\n\tf = f * f * (3.0 - 2.0 * f);\n\treturn mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x), mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);\n}\nvoid vertex() { wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }\nvoid fragment() {\n\tvec2 p = wpos.xz;\n\tif (simple_mode > 0.5) {\n\t\tfloat region = fract(p.x * 0.00073 + p.y * 0.00041);\n\t\tvec3 simple_c = mix(field_a, field_b, smoothstep(0.18, 0.82, region));\n\t\tALBEDO = simple_c;\n\t\tROUGHNESS = 1.0;\n\t\tMETALLIC = 0.0;\n\t\tSPECULAR = 0.0;\n\t\treturn;\n\t}\n\tfloat n1 = vnoise(p * 0.004);\n\tfloat n2 = vnoise(p * 0.013 + 7.0);\n\tfloat n3 = vnoise(p * 0.21 + 3.0);\n\tvec3 c = mix(field_a, field_b, smoothstep(0.33, 0.67, n1));\n\tc = mix(c, field_c, smoothstep(0.55, 0.82, n2) * 0.55);\n\tfloat strips = smoothstep(0.42, 0.50, abs(fract((p.x * 0.9 + p.y * 0.35) * 0.011 + n1 * 0.8) - 0.5));\n\tc = mix(c, c * 0.86, strips * 0.55);\n\tfloat city = smoothstep(0.60, 0.80, vnoise(p * 0.0022 + 19.0));\n\tc = mix(c, city_col * (0.88 + 0.24 * n3), city * 0.88);\n\tfloat w = smoothstep(0.80, 0.88, vnoise(p * 0.0035 + 41.0));\n\tc = mix(c, water_col, w * 0.80);\n\tif (detail_on > 0.5) {\n\t\tfloat d1 = vnoise(p * 2.3);\n\t\tfloat d2 = vnoise(p * 7.0 + 1.3);\n\t\tfloat near_fade = clamp(1.0 - length(wpos - CAMERA_POSITION_WORLD) * 0.016, 0.0, 1.0);\n\t\tc *= 0.88 + 0.24 * (d1 * 0.55 + d2 * 0.45) * near_fade;\n\t}\n\tALBEDO = c;\n\tROUGHNESS = mix(0.95, 0.22, w);\n\tMETALLIC = 0.0;\n\tSPECULAR = mix(0.15, 0.55, w);\n}\n"
 	_ground_mat = ShaderMaterial.new()
 	_ground_mat.shader = sh
-	_ground_mat.set_shader_parameter("detail_on", 1.0)
+	_ground_mat.set_shader_parameter("detail_on", 0.0)
+	_ground_mat.set_shader_parameter("simple_mode", 1.0)
 	plane.material = _ground_mat
 	var mi := MeshInstance3D.new()
 	mi.name = "Ground"
