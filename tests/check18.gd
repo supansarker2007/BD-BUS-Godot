@@ -123,6 +123,22 @@ func _check_border_pair(key_a: String, key_b: String) -> void:
 	check(shared > 0 and heights_ok, "%s + %s border decks agree within 0.1 m and road lookup works on both sides (%d matches)" % [key_a, key_b, shared])
 	road_index.free()
 
+func _ground_endpoints(features: Array) -> Array:
+	var out: Array = []
+	for fi in features.size():
+		var feature = features[fi]
+		if not (feature is Dictionary):
+			continue
+		var tags = feature.get("tags", {})
+		var geom: Array = feature.get("geometry", [])
+		if not (tags is Dictionary) or RoadShape.is_bridge(tags) or not TileBuilder.ROAD_CLASSES.has(str(tags.get("highway", ""))) or geom.size() < 2:
+			continue
+		var pts := RoadShape.ground_pts(geom)
+		if pts.size() >= 2:
+			out.append({"p": pts[0], "feature": fi})
+			out.append({"p": pts[pts.size() - 1], "feature": fi})
+	return out
+
 func _run() -> void:
 	await process_frame
 	var keys: Array = ["476_1808"]
@@ -173,6 +189,24 @@ func _run() -> void:
 				var nk := RoadShape._bridge_node_key(ep)
 				bridge_endpoint_counts[nk] = int(bridge_endpoint_counts.get(nk, 0)) + 1
 		var landing_ground_ids: Dictionary = {}
+		var ground_ends := _ground_endpoints(all_features)
+		# Exclude complete ground ways whose endpoint joins any true bridge-chain
+		# terminal; do not mistake a road vertex under the span for a landing.
+		for feature in all_features:
+			if not (feature is Dictionary):
+				continue
+			var tags = feature.get("tags", {})
+			var geom: Array = feature.get("geometry", [])
+			if not (tags is Dictionary) or not RoadShape.is_bridge(tags) or geom.size() < 2:
+				continue
+			var bridge_pts := RoadShape.ground_pts(geom)
+			for ep in [bridge_pts[0], bridge_pts[bridge_pts.size() - 1]]:
+				if int(bridge_endpoint_counts.get(RoadShape._bridge_node_key(ep), 0)) > 1:
+					continue
+				for ground_end in ground_ends:
+					var gp: Vector3 = ground_end["p"]
+					if Vector2(ep.x - gp.x, ep.z - gp.z).length() <= 1.5:
+						landing_ground_ids[int(ground_end["feature"])] = true
 		for profile_id in profiles:
 			var profile: Dictionary = profiles[profile_id]
 			var ppts: PackedVector3Array = profile["pts"]
@@ -189,12 +223,11 @@ func _run() -> void:
 				var west := float(int(tile_parts[1])) * 0.05
 				var on_border := absf(ll.x - south) < 0.00002 or absf(ll.x - (south + 0.05)) < 0.00002 or absf(ll.y - west) < 0.00002 or absf(ll.y - (west + 0.05)) < 0.00002
 				var joined_ground := false
-				for seg in ground:
-					var ga: Vector3 = seg["a"]
-					var gb: Vector3 = seg["b"]
-					if Vector2(ep.x - ga.x, ep.z - ga.z).length() <= 1.5 or Vector2(ep.x - gb.x, ep.z - gb.z).length() <= 1.5:
+				for ground_end in ground_ends:
+					var gp: Vector3 = ground_end["p"]
+					if Vector2(ep.x - gp.x, ep.z - gp.z).length() <= 1.5:
 						joined_ground = true
-						landing_ground_ids[int(seg["feature"])] = true
+						break
 				if joined_ground:
 					total_landing_ends += 1
 					if ep.y - RoadShape.ground_y(ep.x, ep.z) > 0.9:
