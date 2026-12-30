@@ -112,7 +112,7 @@ func _run() -> void:
 		check(int(sd.applied.get("quality", -1)) == q, "preset %s applies cleanly through Settings.apply" % str(sd.QUALITY_NAMES[q]))
 	sd.set_quality(prev_q)
 	var default_rv: Dictionary = sd.render_values()
-	check(int(sd.SECTIONS["graphics"]["quality"]) == 1 and int(sd.PRESET_FX[1]["light_shafts"]) == 0 and int(sd.PRESET_FX[1]["glow"]) == 1, "default level is Medium (45 fps target): glow on, light shafts off")
+	check(int(sd.SECTIONS["graphics"]["quality"]) == 1 and int(sd.PRESET_FX[1]["light_shafts"]) == 0 and int(sd.PRESET_FX[1]["glow"]) == 1, "default level is Medium (60 fps target): glow on, light shafts off")
 	check(int(default_rv.get("building_detail", -1)) >= 0, "default render values contain the effect switches")
 	for k in sd.FX_NAMES:
 		check((sd.FX_NAMES[k] as Array).size() >= 2, "Settings UI has a choice list for '%s'" % k)
