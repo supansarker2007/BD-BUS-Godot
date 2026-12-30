@@ -1,6 +1,12 @@
 # BD BUS — next tasks
 
-Notes for ChatGPT: state after v0.16.0 (bus models, interior, driver view, speed feel). Each item needs a phone check.
+Notes for ChatGPT: state after v0.16.1 (bus models, interior, driver view, arcade speed tuning). Each item needs a phone check.
+
+## Done in v0.16.1
+- Arcade speed classes for all 16 buses: AC premium coaches have distinct caps of 220+ km/h; quality non-AC company buses have distinct caps of 180+ km/h; local/city buses have distinct caps of 140+ km/h.
+- Higher torque/stronger acceleration tuning for AC and premium buses, with per-bus torque and top-speed values retained in each `buses/<id>/spec.cfg`.
+- Added a hard forward-speed limiter in the physics integration step so downhill gravity cannot exceed each bus configured cap.
+- Extended `tests/check16.gd` to verify all 16 speed caps are unique, class minimums and acceleration torque thresholds are met, and the physics limiter exists. CI runs check13–check16 before APK export.
 
 ## Done in v0.16.0
 - Bus bodies, all 16 buses: shaped coach shell (`scripts/bus_shell.gd`): lower body with wheel arch cut-outs (extruded side profile), side skirts, dark chassis gap under the floor, tumblehome side glass, curved roof, raked windscreen with A-pillars and corner cheeks, curved front/rear roof faces, rear wall with rear glass, front/rear cap stripes and 5 livery stripe patterns (band, double, wave, arrow, twin).
