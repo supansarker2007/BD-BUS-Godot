@@ -149,7 +149,7 @@ static func bridge_profiles(features: Array) -> Dictionary:
 				adjacency[b] = []
 			adjacency[a].append(fi)
 			adjacency[b].append(fi)
-		elif TileBuilder.ROAD_CLASSES.has(str(tags.get("highway", ""))):
+		elif str(tags.get("highway", "")) in ["motorway", "trunk", "primary", "secondary", "tertiary", "motorway_link", "trunk_link", "primary_link", "secondary_link", "tertiary_link", "unclassified", "residential", "living_street", "service", "road", "track", "construction"]:
 			var pts := ground_pts(geometry)
 			var half := Geo.road_width(tags) * 0.5
 			for i in range(pts.size() - 1):
