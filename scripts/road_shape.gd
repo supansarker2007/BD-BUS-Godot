@@ -256,7 +256,8 @@ static func bridge_profiles(features: Array) -> Dictionary:
 				out.append(p)
 			result[edge_id] = {
 				"pts": out, "ramp": ramp, "rise": rise, "length": float(edge["length"]),
-				"deck_from": ramp, "deck_to": maxf(0.0, float(edge["length"]) - ramp),
+				"deck_from": ramp if ramp_starts.has(a_key) else 0.0,
+				"deck_to": float(edge["length"]) - ramp if ramp_starts.has(b_key) else float(edge["length"]),
 				"chain_length": total_len, "over_ground": over_ground,
 				"ramp_start_a": ramp_starts.has(a_key), "ramp_start_b": ramp_starts.has(b_key),
 			}
