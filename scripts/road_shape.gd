@@ -205,25 +205,22 @@ static func bridge_profiles(features: Array, context_features: Array = []) -> Di
 			for node in [str(edge["a"]), str(edge["b"])]:
 				if adjacency[node].size() == 1 and not terminals.has(node):
 					terminals.append(node)
-		var ramp_candidates: Array = []
+		# Every true chain terminal is a grade landing. A nearby road segment
+		# passing underneath must not leave an unconnected bridge end suspended.
+		var ramp_candidates: Array = terminals.duplicate()
 		var landing_nodes: Dictionary = {}
 		var landing_ground_ids: Dictionary = {}
 		var landing_positions: Array = []
 		for node in terminals:
 			var p: Vector3 = node_positions[node]
 			var is_landing := false
+			landing_positions.append(p)
 			for ground_end in ground_endpoints:
 				var gp: Vector3 = ground_end["p"]
 				if Vector2(p.x - gp.x, p.z - gp.z).length() <= 1.5:
 					is_landing = true
 					landing_ground_ids[int(ground_end["feature"])] = true
 			landing_nodes[node] = is_landing
-			if is_landing:
-				landing_positions.append(p)
-			# A bridge terminal that physically joins a ground-road endpoint
-			# must ramp down to that road, even when the road overlaps the end.
-			if is_landing or not _node_over_ground_road(p, ground_grid, 3.0):
-				ramp_candidates.append(node)
 		var total_len := 0.0
 		var rise_want := 0.0
 		var over_ground := false
@@ -243,16 +240,50 @@ static func bridge_profiles(features: Array, context_features: Array = []) -> Di
 		var short_culvert := total_len < 20.0 and not over_ground
 		if short_culvert:
 			rise_want = 0.05
-		var ramp_starts: Array = []
-		var ramp_length := rise_want / RAMP_SLOPE if rise_want > 0.1 else 0.0
-		for candidate_node in ramp_candidates:
+		var ramp_starts: Array = ramp_candidates.duplicate()
+		var base_ramp_length := rise_want / RAMP_SLOPE if rise_want > 0.1 else 0.0
+		var ramp_length_by_start: Dictionary = {}
+		var distances_by_start: Dictionary = {}
+		# Reach full deck height before the first ground-road crossing on each
+		# approach, while keeping the ordinary 5.5% grade where span permits.
+		for candidate_node in ramp_starts:
 			var candidate_dist := _bridge_graph_distances({str(candidate_node): 0.0}, adjacency, records)
 			var nearest_ground := INF
-			if bool(landing_nodes.get(str(candidate_node), false)):
-				ramp_starts.append(candidate_node)
-				continue
 			if over_ground:
 				for edge_id in component:
+					var edge: Dictionary = records[edge_id]
+					var raw: PackedVector3Array = edge["raw"]
+					var dense_check := subdivide(raw, 8.0, true)
+					var local_check := 0.0
+					for sample_i in dense_check.size():
+						if sample_i > 0:
+							local_check += Vector2(dense_check[sample_i].x - dense_check[sample_i - 1].x, dense_check[sample_i].z - dense_check[sample_i - 1].z).length()
+						if _point_over_ground_road_except(dense_check[sample_i], ground_grid, 4.0, landing_ground_ids, landing_positions):
+							var da_ground: float = float(candidate_dist.get(str(edge["a"]), INF))
+							var db_ground: float = float(candidate_dist.get(str(edge["b"]), INF))
+							var source_distance := minf(da_ground + local_check, db_ground + float(edge["length"]) - local_check)
+							nearest_ground = minf(nearest_ground, source_distance)
+			var approach_length := base_ramp_length
+			if over_ground and not is_inf(nearest_ground):
+				approach_length = minf(approach_length, maxf(10.0, nearest_ground))
+			ramp_length_by_start[str(candidate_node)] = approach_length
+			distances_by_start[str(candidate_node)] = candidate_dist
+		var ramp := base_ramp_length
+		for node in ramp_length_by_start:
+			ramp = maxf(ramp, float(ramp_length_by_start[node]))
+		var rise := rise_want
+		if not short_culvert and not over_ground:
+			var max_distance := 0.0
+			for node in ramp_starts:
+				var node_dist: Dictionary = distances_by_start[str(node)]
+				for distance in node_dist.values():
+					max_distance = maxf(max_distance, float(distance))
+			rise = minf(rise_want, max_distance * RAMP_SLOPE)
+			base_ramp_length = rise / RAMP_SLOPE if rise > 0.01 else 0.0
+			ramp = base_ramp_length
+			for node in ramp_length_by_start:
+				ramp_length_by_start[node] = minf(float(ramp_length_by_start[node]), base_ramp_length)
+		for edge_id in component:
 					var edge: Dictionary = records[edge_id]
 					var raw: PackedVector3Array = edge["raw"]
 					var dense_check := subdivide(raw, 8.0, true)
@@ -299,18 +330,25 @@ static func bridge_profiles(features: Array, context_features: Array = []) -> Di
 				if pi > 0:
 					local_dist += Vector2(dense[pi].x - dense[pi - 1].x, dense[pi].z - dense[pi - 1].z).length()
 				var p := dense[pi]
-				var distance_from_ramp := minf(da + local_dist, db + float(edge["length"]) - local_dist)
+				var distance_from_ramp := INF
+				var local_ramp_length := ramp
+				for start_node in ramp_starts:
+					var start_dist: Dictionary = distances_by_start[str(start_node)]
+					var candidate_distance := minf(float(start_dist.get(a_key, INF)) + local_dist, float(start_dist.get(b_key, INF)) + float(edge["length"]) - local_dist)
+					if candidate_distance < distance_from_ramp:
+						distance_from_ramp = candidate_distance
+						local_ramp_length = float(ramp_length_by_start.get(str(start_node), ramp))
 				var elevation := rise
 				if short_culvert:
 					elevation = 0.05
-				elif ramp > 0.0:
-					elevation *= smoothstep(0.0, ramp, distance_from_ramp)
+				elif local_ramp_length > 0.0:
+					elevation *= smoothstep(0.0, local_ramp_length, distance_from_ramp)
 				p.y = ground_y(p.x, p.z) + elevation
 				out.append(p)
 			result[edge_id] = {
 				"pts": out, "ramp": ramp, "rise": rise, "length": float(edge["length"]),
-				"deck_from": ramp if ramp_starts.has(a_key) else 0.0,
-				"deck_to": float(edge["length"]) - ramp if ramp_starts.has(b_key) else float(edge["length"]),
+				"deck_from": float(ramp_length_by_start.get(a_key, 0.0)) if ramp_starts.has(a_key) else 0.0,
+				"deck_to": float(edge["length"]) - float(ramp_length_by_start.get(b_key, 0.0)) if ramp_starts.has(b_key) else float(edge["length"]),
 				"chain_length": total_len, "over_ground": over_ground,
 				"ramp_start_a": ramp_starts.has(a_key), "ramp_start_b": ramp_starts.has(b_key),
 			}
