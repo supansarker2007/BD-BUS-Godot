@@ -142,6 +142,7 @@ func _run() -> void:
 		total_joints += joint_count
 		check(ramp_overlap_ok, "bridge deck over ground roads keeps >=5.5 m clearance at %d sampled points" % ramp_overlap_count)
 		check(end_ok, "ground-road bridge ends do not start ramps on top of the road (%d tested ends)" % end_count)
+	check(keys.size() == 2, "two real Dhaka map-data tiles loaded: %s" % str(keys))
 	check(total_bridge_ways > 0, "the two Dhaka tiles include %d real bridge ways" % total_bridge_ways)
 	check(total_joints > 0 and all_joints_ok, "split bridge chain joints stay continuous: %d shared endpoints, no deck dip/step >= 0.1 m" % total_joints)
 	check(all_features > 0, "two-tile Dhaka data set contains %d real OSM features" % all_features)
