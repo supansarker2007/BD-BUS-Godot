@@ -25,6 +25,7 @@ const SHADOW_DIST := [0.0, 60.0, 120.0, 200.0]
 const SHADOW_ATLAS := [512, 1024, 2048, 4096]
 const VIEW_FAR := [800.0, 1700.0, 3500.0, 6000.0]
 const MSAA_VALUES := [0, 1, 2]
+const TRAFFIC_COUNTS := [4, 8, 12, 16]
 ## Ultra: more shadow distance and clearer air (lower fog) than High.
 const ULTRA_SHADOW_MUL := 1.30
 const ULTRA_FOG_MUL := 0.72
@@ -216,6 +217,9 @@ func apply(game) -> Dictionary:
 		var cam = game.get("cam")
 		if cam != null:
 			cam.far = float(rv["cam_far"])
+		var traffic = game.get("traffic")
+		if traffic != null and traffic.has_method("set_max_npc"):
+			traffic.set_max_npc(int(TRAFFIC_COUNTS[clampi(int(rv["quality"]), 0, TRAFFIC_COUNTS.size() - 1)]))
 		var env = game.get("_env")
 		if env != null:
 			env.set_meta("fog_mul", float(rv["fog_mul"]))
