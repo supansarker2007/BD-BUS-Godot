@@ -43,6 +43,7 @@ var _time_name := "Afternoon"
 var _route_label: Label
 var _pax_label: Label
 var _msg_label: Label
+var _perf_label: Label
 var _nav_arrow: Label
 var _door_on := false
 var _locked := false
@@ -55,6 +56,11 @@ func _ready() -> void:
 	add_child(_root)
 	_status_label = _make_label(20, Color(1, 1, 1, 0.96), 5)
 	_root.add_child(_status_label)
+	_perf_label = _make_label(13, Color(0.58, 1.0, 0.72, 0.96), 3)
+	_perf_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_perf_label.text = "FPS --  |  -- ms"
+	_perf_label.visible = false
+	_root.add_child(_perf_label)
 	_attrib_label = _make_label(13, Color(1, 1, 1, 0.8), 4)
 	_attrib_label.text = "Map data © OpenStreetMap contributors (ODbL)"
 	_attrib_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -121,6 +127,16 @@ func _make_label(font_size: int, color: Color, outline: int) -> Label:
 	return label
 func set_status(text: String) -> void:
 	_status_label.text = text
+
+
+func set_performance_readout(fps: int, frame_ms: float) -> void:
+	if _perf_label != null and _perf_label.visible:
+		_perf_label.text = "FPS %d  |  %.1f ms" % [fps, frame_ms]
+
+
+func set_performance_visible(enabled: bool) -> void:
+	if _perf_label != null:
+		_perf_label.visible = enabled
 func set_time_name(time_name: String) -> void:
 	_time_name = time_name
 	if _time_label != null:
@@ -316,6 +332,8 @@ func _layout() -> void:
 		node.size = r.size
 	_status_label.position = Vector2(m, m)
 	_status_label.size = Vector2(vp.x * 0.58, 28)
+	_perf_label.position = Vector2(vp.x - m - 190.0, m + 2.0)
+	_perf_label.size = Vector2(190.0, 22.0)
 	_hint_label.position = Vector2(m, m + 28)
 	_hint_label.size = Vector2(vp.x * 0.6, 20)
 	_time_label.position = Vector2(vp.x - m - s * 2.35, m + s * 0.48 + 3.0)
