@@ -2,11 +2,11 @@ extends RefCounted
 const CELL := 64.0
 var _cells: Dictionary = {}
 var _cells_by_tile: Dictionary = {}
-func add_tile(tile_key: String, features: Array) -> void:
+func add_tile(tile_key: String, features: Array, context_features: Array = []) -> void:
 	if _cells_by_tile.has(tile_key):
 		remove_tile(tile_key)
 	var touched: Dictionary = {}
-	var bridge_profiles := RoadShape.bridge_profiles(features)
+	var bridge_profiles := RoadShape.bridge_profiles(features, context_features)
 	for feature_index in features.size():
 		var feature = features[feature_index]
 		if not (feature is Dictionary):
