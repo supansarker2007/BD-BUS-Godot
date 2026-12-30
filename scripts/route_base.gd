@@ -137,6 +137,7 @@ func add_tile(key: String, features: Array) -> void:
 		_poi_tiles[key] = rec
 		var cpath := CACHE_DIR + "/" + key + ".json.gz"
 		_poi_queue.append({"url": BASE_URL + "poi/" + key + ".json.gz", "cache": cpath, "bundled": OFFLINE_DIR + "/" + key + ".json.gz", "rec": rec})
+		_poll_poi()
 func remove_tile(key: String) -> void:
 	if _fuel_stations.size() > 0:
 		var keep_f: Array = []
@@ -268,10 +269,10 @@ func _poll_poi() -> void:
 		if bool(rec["done"]):
 			continue
 		var text := ""
-		if FileAccess.file_exists(str(item["cache"])):
-			text = _gunzip(FileAccess.get_file_as_bytes(str(item["cache"])))
-		if text == "" and FileAccess.file_exists(str(item.get("bundled", ""))):
+		if FileAccess.file_exists(str(item.get("bundled", ""))):
 			text = _gunzip(FileAccess.get_file_as_bytes(str(item["bundled"])))
+		if text == "" and FileAccess.file_exists(str(item["cache"])):
+			text = _gunzip(FileAccess.get_file_as_bytes(str(item["cache"]))
 		if text != "":
 			_parse_poi(text, rec)
 			continue
