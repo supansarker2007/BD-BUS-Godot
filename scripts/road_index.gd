@@ -6,7 +6,9 @@ func add_tile(tile_key: String, features: Array) -> void:
 	if _cells_by_tile.has(tile_key):
 		remove_tile(tile_key)
 	var touched: Dictionary = {}
-	for feature in features:
+	var bridge_profiles := RoadShape.bridge_profiles(features)
+	for feature_index in features.size():
+		var feature = features[feature_index]
 		if not (feature is Dictionary):
 			continue
 		var tags = feature.get("tags", {})
@@ -19,23 +21,40 @@ func add_tile(tile_key: String, features: Array) -> void:
 		if geometry.size() < 2:
 			continue
 		var surface := Geo.classify_surface(tags)
-		var bv := str(tags.get("bridge", "")).to_lower()
-		var is_bridge := bv == "yes" or bv == "viaduct"
-		var is_flyover := bv == "flyover" or (bv != "" and int(str(tags.get("layer", "0"))) >= 1)
+		var is_bridge := RoadShape.is_bridge(tags)
+		var is_flyover := is_bridge and RoadShape.bridge_style(tags) == "flyover"
 		var half := Geo.road_width(tags) * 0.5
-		var last := Vector3.INF
-		for g in geometry:
-			if not (g is Dictionary):
-				last = Vector3.INF
+		var pts := PackedVector3Array()
+		if is_bridge:
+			var profile: Dictionary = bridge_profiles.get(feature_index, {})
+			if profile.is_empty():
 				continue
-			var p := Geo.geo_to_world(float(g.get("lat", 0.0)), float(g.get("lon", 0.0)))
-			if last != Vector3.INF:
-				var seg := p - last
-				var length_sq := seg.x * seg.x + seg.z * seg.z
-				if length_sq >= 0.01:
-					var rec := {"t": tile_key, "ax": last.x, "az": last.z, "bx": p.x, "bz": p.z, "abx": seg.x, "abz": seg.z, "ab_len2": length_sq, "half": half, "surface": surface, "highway": highway, "bridge": is_bridge, "flyover": is_flyover}
-					_register(rec, touched)
-			last = p
+			pts = profile["pts"]
+		else:
+			pts = RoadShape.ground_pts(geometry)
+		if pts.size() < 2:
+			continue
+		if TileBuilder.DRIVABLE.has(highway):
+			var hs := absi(hash("%s|%d|%d" % [highway, int(pts[0].x * 0.1), int(pts[0].z * 0.1)]))
+			for i in pts.size():
+				if is_bridge and (i == 0 or i == pts.size() - 1):
+					continue
+				pts[i].y += RoadShape.surface_bump(pts[i].x, pts[i].z, hs)
+		for i in range(pts.size() - 1):
+			var a := pts[i]
+			var b := pts[i + 1]
+			var seg := b - a
+			var length_sq := seg.x * seg.x + seg.z * seg.z
+			if length_sq < 0.01:
+				continue
+			var rec := {
+				"t": tile_key, "ax": a.x, "az": a.z, "ay": a.y,
+				"bx": b.x, "bz": b.z, "by": b.y,
+				"abx": seg.x, "abz": seg.z, "ab_len2": length_sq,
+				"half": half, "surface": surface, "highway": highway,
+				"bridge": is_bridge, "flyover": is_flyover,
+			}
+			_register(rec, touched)
 	_cells_by_tile[tile_key] = touched.keys()
 func remove_tile(tile_key: String) -> void:
 	if not _cells_by_tile.has(tile_key):
@@ -79,8 +98,12 @@ func info_at(pos: Vector3) -> Dictionary:
 		var dz := apz - float(rec["abz"]) * t
 		var dist := sqrt(dx * dx + dz * dz)
 		var margin := dist - float(rec["half"])
-		if margin <= 0.4 and margin < best:
-			best = margin
+		var road_y := lerpf(float(rec.get("ay", 0.0)), float(rec.get("by", 0.0)), t)
+		# Bus body and wheel anchor points sit above the road surface.
+		var vertical := absf((pos.y - 1.2) - road_y) if absf(pos.y) > 0.001 else 0.0
+		var score := margin + vertical * 2.0
+		if margin <= 0.4 and score < best:
+			best = score
 			out["surface"] = str(rec["surface"])
 			out["highway"] = str(rec.get("highway", "road"))
 			out["bridge"] = bool(rec.get("bridge", false))
