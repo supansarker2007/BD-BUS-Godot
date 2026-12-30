@@ -407,7 +407,8 @@ func debug_spawn(kind: String, way_id: int, dir: int, s: float) -> Dictionary:
 		"x": float(pos["x"]), "y": float(pos["y"]), "z": float(pos["z"]),
 		"yaw": atan2(-float(pos["dx"]), -float(pos["dz"])), "roll": 0.0,
 		"surface": str(way["surface"]), "wreck": 0.0, "push_x": 0.0, "push_z": 0.0, "spin": 0.0,
-		"wl": 0.0, "near": 999.0,
+		"wl": 0.0, "near": 999.0, "surface_timer": 0.0,
+		"sample_track": {}, "sample_look": {}, "sample_now": {},
 	}
 	_vehicles.append(v)
 	_place_vehicle(v, 0.0, true)
@@ -546,7 +547,8 @@ func _move_vehicle(v: Dictionary, delta: float, player_pos: Vector3) -> void:
 	var target := base
 	var s_ahead := minf(s + BEND_LOOK, wlen)
 	if s_ahead > s + 1.5:
-		var ah := _sample(way, dir, s_ahead, 0.0)
+		var ah: Dictionary = v["sample_look"]
+		_sample_into(way, dir, s_ahead, 0.0, ah)
 		var bdot := dx * float(ah["dx"]) + dz * float(ah["dz"])
 		var ang := acos(clampf(bdot, -1.0, 1.0))
 		if ang > 0.012:
