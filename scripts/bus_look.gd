@@ -275,7 +275,7 @@ func _build_mirrors() -> void:
 	mirror_view.own_world_3d = false
 	mirror_view.transparent_bg = false
 	mirror_view.msaa_3d = Viewport.MSAA_DISABLED
-	mirror_view.render_target_update_mode = SubViewport.UPDATE_ONCE
+	mirror_view.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	add_child(mirror_view)
 	var mcam := Camera3D.new()
 	mcam.name = "MirrorCamera"
@@ -325,8 +325,30 @@ func _build_mirrors() -> void:
 			add_child(spot)
 
 
+func _mirror_glass_visible_to_driver() -> bool:
+	if mirror_view == null or mirror_glass.is_empty():
+		return false
+	var vp := get_viewport()
+	if vp == null:
+		return false
+	var active_cam := vp.get_camera_3d()
+	if active_cam == null or not active_cam.has_method("view_name"):
+		return false
+	# Never pay for a second render pass in chase, far-chase or top view.
+	if str(active_cam.call("view_name")) != "Driver":
+		return false
+	for glass in mirror_glass:
+		if is_instance_valid(glass) and glass.visible and active_cam.is_position_in_frustum(glass.global_position):
+			return true
+	return false
+
+
 func _process(_delta: float) -> void:
 	if mirror_view == null:
+		return
+	if not _mirror_glass_visible_to_driver():
+		mirror_view.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		_mirror_tick = 0
 		return
 	_mirror_tick += 1
 	if _mirror_tick % MIRROR_EVERY == 0:
