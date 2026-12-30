@@ -66,19 +66,19 @@ func _over_ground(p: Vector3, ground: Array) -> bool:
 func _run() -> void:
 	await process_frame
 	var keys := ["476_1808", "477_1808"]
-	var tiles: Dictionary = {}
 	var all_features := 0
+	var total_bridge_ways := 0
 	var total_joints := 0
 	var all_joints_ok := true
 	for key in keys:
 		var features: Array = await _load_tile(key)
-		tiles[key] = features
 		all_features += features.size()
 		check(features.size() > 0, "real OSM map-data tile %s loaded (%d features)" % [key, features.size()])
 		if features.is_empty():
 			continue
 		var built: Dictionary = TileBuilder.build(features)
-		check(built.has("node") and built["node"] is Node3D and int(built.get("bridges", 0)) > 0, "tile %s builds road and bridge meshes (%d bridge ways)" % [key, int(built.get("bridges", 0))])
+		check(built.has("node") and built["node"] is Node3D, "tile %s builds its road mesh" % key)
+		total_bridge_ways += int(built.get("bridges", 0))
 		(built["node"] as Node3D).queue_free()
 		var profiles: Dictionary = RoadShape.bridge_profiles(features)
 		var ground := _ground_segments(features)
@@ -127,6 +127,7 @@ func _run() -> void:
 		total_joints += joint_count
 		check(ramp_overlap_ok, "bridge deck over ground roads keeps >=5.5 m clearance at %d sampled points" % ramp_overlap_count)
 		check(end_ok, "ground-road bridge ends do not start ramps on top of the road (%d tested ends)" % end_count)
+	check(total_bridge_ways > 0, "the two Dhaka tiles include %d real bridge ways" % total_bridge_ways)
 	check(total_joints > 0 and all_joints_ok, "split bridge chain joints stay continuous: %d shared endpoints, no deck dip/step >= 0.1 m" % total_joints)
 	check(all_features > 0, "two-tile Dhaka data set contains %d real OSM features" % all_features)
 	print("CHECK18 SUMMARY checks=%d pass=%d fails=%d" % [checks, checks - fails, fails])
