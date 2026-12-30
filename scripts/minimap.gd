@@ -145,11 +145,11 @@ func handle_tap(local: Vector2) -> void:
 
 ## Called every frame by the HUD. Almost always just a cheap distance/heading
 ## check; the texture is redrawn only when needed.
-func update(bus_pos: Vector3, heading: float) -> void:
+func update(bus_pos: Vector3, heading: float, delta: float = 1.0) -> void:
 	# The minimap only needs to reconsider its texture 10 times per second.
 	# This avoids per-frame settings lookups and Vector2 allocations while
 	# keeping movement and heading changes responsive.
-	_update_accum += get_process_delta_time()
+	_update_accum += maxf(delta, 0.0)
 	if _update_accum < UPDATE_INTERVAL:
 		return
 	_update_accum = fmod(_update_accum, UPDATE_INTERVAL)
