@@ -19,11 +19,13 @@ func _initialize() -> void:
 func _load_tile(key: String) -> Array:
 	if key == "476_1808":
 		var fixture := FileAccess.get_file_as_bytes("res://tests/data/dhaka_476_1808.json.gz")
-		if fixture.size() > 2 and fixture[0] == 0x1f and fixture[1] == 0x8b:
-			fixture = fixture.decompress_dynamic(-1, FileAccess.COMPRESSION_GZIP)
-		var local_data = JSON.parse_string(fixture.get_string_from_utf8())
-		if local_data is Array and not local_data.is_empty():
-			return local_data
+		if fixture.size() > 0:
+			if fixture.size() > 2 and fixture[0] == 0x1f and fixture[1] == 0x8b:
+				fixture = fixture.decompress_dynamic(-1, FileAccess.COMPRESSION_GZIP)
+			if fixture.size() > 0:
+				var local_data = JSON.parse_string(fixture.get_string_from_utf8())
+				if local_data is Array and not local_data.is_empty():
+					return local_data
 	var url := "https://supansarker2007.github.io/BD-BUS/map-data/%s.json.gz" % key
 	var req := HTTPRequest.new()
 	req.timeout = 12.0
