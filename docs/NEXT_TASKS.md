@@ -2,6 +2,13 @@
 
 Notes for ChatGPT: state after v0.16.1 (bus models, interior, driver view, arcade speed tuning). Each item needs a phone check.
 
+## Done in v0.16.2
+- Bridge landing ramps: bridge-chain terminals sharing a ground-road endpoint, or within 1.5 m of one, are treated as at-grade landings. The joining ground-road ways are excluded from the local underpass/clearance test so the landing can descend, while unrelated ground roads passing under the bridge still retain at least 5.5 m clearance.
+- Neighbour-aware bridge profiles: each loaded tile calculates bridge chains from its own OSM features plus features from loaded tiles in the surrounding 3x3 neighbourhood. Tile meshes, RoadIndex and NPC traffic use the same profile calculation; loaded tiles are rebuilt when a neighbour arrives so border deck heights converge.
+- City starts: roundabout-tagged roads, mini-roundabouts and names containing “roundabout” are skipped. Start placement prefers a straight geometry segment at least 60 m long and at least 30 m from road endpoints/junction nodes, with a fallback to the best remaining eligible road.
+- Regression coverage: check17 includes a ground-road landing case; check18 checks real Dhaka bridge terminals and clearance; check19 checks the real border pairs 475_1807/475_1808 and 446_1836/447_1836 plus roundabout-safe start selection.
+- Android project and export preset version are 0.16.2; export preset versionCode is 133 (the CI run number is used when higher).
+
 ## Done in v0.16.1
 - Arcade speed classes for all 16 buses: AC premium coaches have distinct caps of 220+ km/h; quality non-AC company buses have distinct caps of 180+ km/h; local/city buses have distinct caps of 140+ km/h.
 - Higher torque/stronger acceleration tuning for AC and premium buses, with per-bus torque and top-speed values retained in each `buses/<id>/spec.cfg`.
