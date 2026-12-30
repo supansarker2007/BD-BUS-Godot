@@ -82,7 +82,6 @@ func _check_pair(key_a: String, key_b: String) -> void:
 					if not bool(info.get("on", false)) or not bool(info.get("bridge", false)):
 						heights_ok = false
 	check(shared > 0 and heights_ok, "%s + %s shared deck endpoints agree within 0.1 m and road lookup works on both sides (%d matches)" % [key_a, key_b, shared])
-	road_index.free()
 
 func _geometry(points: Array) -> Array:
 	var out: Array = []
