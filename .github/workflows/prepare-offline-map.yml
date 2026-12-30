@@ -48,6 +48,19 @@ jobs:
           path: data/offline_map
           key: ${{ steps.map-manifest.outputs.cache_key }}
 
+      # The download takes longer than one job can hold when GitHub Pages is slow,
+      # so an unfinished folder is kept under the run id and the next run continues
+      # from it. The downloader skips every tile that is already on disk.
+      - name: Restore partial offline map cache
+        id: offline-map-partial
+        if: steps.offline-map-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: data/offline_map
+          key: offline-map-partial-v1-${{ github.run_id }}
+          restore-keys: |
+            offline-map-partial-v1-
+
       - name: Install downloader dependency
         if: steps.offline-map-cache.outputs.cache-hit != 'true'
         run: python3 -m pip install --disable-pip-version-check requests
