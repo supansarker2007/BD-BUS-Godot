@@ -362,17 +362,46 @@ func _on_tile_replaced(key: String, features: Array) -> void:
 		_build_tile(key, features, info)
 	_refresh_status()
 func _build_tile(key: String, features: Array, info: Dictionary) -> void:
-	var built: Dictionary = TileBuilder.build(features)
-	var node: Node3D = built["node"]
-	node.name = "Tile_" + key
-	add_child(node)
-	road_index.add_tile(key, features)
 	map_data.add_tile(key, features)
-	traffic.add_tile(key, features)
 	street_detail.add_tile(key, features)
 	route.add_tile(key, features)
-	_loaded[key] = {"node": node, "roads": int(built["roads"]), "segments": int(built["segments"]), "triangles": int(built.get("triangles", 0)), "bridges": int(built.get("bridges", 0)), "iy": info["iy"], "ix": info["ix"]}
-	_road_total += int(built["roads"])
+	_loaded[key] = {
+		"node": null, "roads": 0, "segments": 0, "triangles": 0, "bridges": 0,
+		"iy": int(info["iy"]), "ix": int(info["ix"]), "features": features,
+	}
+	_rebuild_bridge_neighbourhood()
+func _rebuild_bridge_neighbourhood() -> void:
+	# Rebuild all loaded tiles in a 3x3 context whenever a neighbour arrives.
+	# The mesh, road index and NPC traffic then share identical bridge profiles.
+	for key in _loaded.keys():
+		var rec: Dictionary = _loaded[key]
+		var context_features: Array = []
+		for other_key in _loaded.keys():
+			if other_key == key:
+				continue
+			var other: Dictionary = _loaded[other_key]
+			if absi(int(other["iy"]) - int(rec["iy"])) <= 1 and absi(int(other["ix"]) - int(rec["ix"])) <= 1:
+				context_features.append_array(other["features"])
+		if rec["node"] != null:
+			rec["node"].queue_free()
+		road_index.remove_tile(key)
+		traffic.remove_tile(key)
+		var features: Array = rec["features"]
+		var built: Dictionary = TileBuilder.build(features, context_features)
+		var node: Node3D = built["node"]
+		node.name = "Tile_" + key
+		add_child(node)
+		road_index.add_tile(key, features, context_features)
+		traffic.add_tile(key, features, context_features)
+		rec["node"] = node
+		rec["roads"] = int(built["roads"])
+		rec["segments"] = int(built["segments"])
+		rec["triangles"] = int(built.get("triangles", 0))
+		rec["bridges"] = int(built.get("bridges", 0))
+		_loaded[key] = rec
+	_road_total = 0
+	for rec in _loaded.values():
+		_road_total += int(rec["roads"])
 	world_detail.on_tiles_changed(_loaded.keys())
 	scenery.on_tiles_changed(_loaded.keys())
 func _spawn_human_scale(pos: Vector3, heading: float) -> void:
@@ -446,6 +475,22 @@ func _refresh_status() -> void:
 func _find_start_on_roads(features: Array, target: Vector2) -> Dictionary:
 	var best_score := INF
 	var best := {}
+	var fallback_score := INF
+	var fallback := {}
+	# Build a node-junction set once; straight candidate segments should be
+	# at least 30 m from any endpoint/intersection and prefer roads >=60 m.
+	var junction_points: Array = []
+	for feature in features:
+		if not (feature is Dictionary):
+			continue
+		var ftags = feature.get("tags", {})
+		var geom: Array = feature.get("geometry", [])
+		if not (ftags is Dictionary) or geom.size() < 2:
+			continue
+		for endpoint_index in [0, geom.size() - 1]:
+			var ep = geom[endpoint_index]
+			if ep is Dictionary:
+				junction_points.append(Geo.geo_to_world(float(ep.get("lat", 0.0)), float(ep.get("lon", 0.0))))
 	for f in features:
 		if not (f is Dictionary):
 			continue
@@ -455,14 +500,23 @@ func _find_start_on_roads(features: Array, target: Vector2) -> Dictionary:
 		var highway := str(tags.get("highway", ""))
 		if not TileBuilder.DRIVABLE.has(highway):
 			continue
-		if RoadShape.is_bridge(tags):
+		if RoadShape.is_bridge(tags) or str(tags.get("construction", "")).strip_edges() != "":
 			continue
-		if str(tags.get("construction", "")).strip_edges() != "":
+		var name_l := str(tags.get("name", "")).to_lower()
+		if str(tags.get("junction", "")).to_lower() == "roundabout" or highway == "mini_roundabout" or name_l.contains("roundabout"):
 			continue
 		var geometry: Array = f.get("geometry", [])
 		if geometry.size() < 2:
 			continue
 		var width := Geo.road_width(tags)
+		var way_length := 0.0
+		for gi in range(geometry.size() - 1):
+			var ga = geometry[gi]
+			var gb = geometry[gi + 1]
+			if ga is Dictionary and gb is Dictionary:
+				var wa := Geo.geo_to_world(float(ga.get("lat", 0.0)), float(ga.get("lon", 0.0)))
+				var wb := Geo.geo_to_world(float(gb.get("lat", 0.0)), float(gb.get("lon", 0.0)))
+				way_length += Vector2(wb.x - wa.x, wb.z - wa.z).length()
 		for i in range(geometry.size() - 1):
 			var ga = geometry[i]
 			var gb = geometry[i + 1]
@@ -477,17 +531,22 @@ func _find_start_on_roads(features: Array, target: Vector2) -> Dictionary:
 			var t := clampf(Vector2(target.x - a.x, target.y - a.z).dot(ab) / length_sq, 0.0, 1.0)
 			var p := Vector2(a.x + ab.x * t, a.z + ab.y * t)
 			var dist := p.distance_to(Vector2(target.x, target.y))
+			var junction_clear := true
+			var wp := Vector3(p.x, 0.0, p.y)
+			for jp in junction_points:
+				if Vector2(wp.x - jp.x, wp.z - jp.z).length() < 30.0:
+					junction_clear = false
+					break
 			var score := dist - width * 2.0
-			if score < best_score:
+			if score < fallback_score:
+				fallback_score = score
+				var fallback_dir := ab.normalized()
+				fallback = {"pos": Vector3(p.x, 0.0, p.y), "heading": atan2(-fallback_dir.x, -fallback_dir.y), "name": str(tags.get("name", highway)), "width": width}
+			if way_length >= 60.0 and junction_clear and score < best_score:
 				best_score = score
 				var dir := ab.normalized()
-				best = {
-					"pos": Vector3(p.x, 0.0, p.y),
-					"heading": atan2(-dir.x, -dir.y),
-					"name": str(tags.get("name", highway)),
-					"width": width,
-				}
-	return best
+				best = {"pos": Vector3(p.x, 0.0, p.y), "heading": atan2(-dir.x, -dir.y), "name": str(tags.get("name", highway)), "width": width}
+	return best if not best.is_empty() else fallback
 func _process(delta: float) -> void:
 	var throttle: float = hud.throttle_output
 	var steer: float = hud.steer_output
