@@ -50,7 +50,6 @@ Notes for ChatGPT: state after v0.16.2 (bus models, interior, driver view, arcad
 
 ## Game flow and UI (from Supan's list)
 - Place names (road, area, city) on the minimap and on the big map.
-- Full offline map bundled in the APK (2–4 GB is OK).
 - Home screen with separate GARAGE and BUS tabs; all buses free; no bus change while driving.
 - Flow: home -> garage -> bus -> destination -> drive.
 - GARAGE and SET screens: scroll and a back button.
