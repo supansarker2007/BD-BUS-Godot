@@ -250,72 +250,39 @@ static func bridge_profiles(features: Array, context_features: Array = []) -> Di
 			var candidate_dist := _bridge_graph_distances({str(candidate_node): 0.0}, adjacency, records)
 			var nearest_ground := INF
 			if over_ground:
-				for edge_id in component:
-					var edge: Dictionary = records[edge_id]
-					var raw: PackedVector3Array = edge["raw"]
-					var dense_check := subdivide(raw, 8.0, true)
+				for scan_edge_id in component:
+					var scan_edge: Dictionary = records[scan_edge_id]
+					var scan_points: PackedVector3Array = subdivide(scan_edge["raw"], 8.0, true)
 					var local_check := 0.0
-					for sample_i in dense_check.size():
+					for sample_i in scan_points.size():
 						if sample_i > 0:
-							local_check += Vector2(dense_check[sample_i].x - dense_check[sample_i - 1].x, dense_check[sample_i].z - dense_check[sample_i - 1].z).length()
-						if _point_over_ground_road_except(dense_check[sample_i], ground_grid, 4.0, landing_ground_ids, landing_positions):
-							var da_ground: float = float(candidate_dist.get(str(edge["a"]), INF))
-							var db_ground: float = float(candidate_dist.get(str(edge["b"]), INF))
-							var source_distance := minf(da_ground + local_check, db_ground + float(edge["length"]) - local_check)
+							local_check += Vector2(scan_points[sample_i].x - scan_points[sample_i - 1].x, scan_points[sample_i].z - scan_points[sample_i - 1].z).length()
+						if _point_over_ground_road_except(scan_points[sample_i], ground_grid, 4.0, landing_ground_ids, landing_positions):
+							var da_ground: float = float(candidate_dist.get(str(scan_edge["a"]), INF))
+							var db_ground: float = float(candidate_dist.get(str(scan_edge["b"]), INF))
+							var source_distance := minf(da_ground + local_check, db_ground + float(scan_edge["length"]) - local_check)
 							nearest_ground = minf(nearest_ground, source_distance)
 			var approach_length := base_ramp_length
 			if over_ground and not is_inf(nearest_ground):
 				approach_length = minf(approach_length, maxf(10.0, nearest_ground))
 			ramp_length_by_start[str(candidate_node)] = approach_length
 			distances_by_start[str(candidate_node)] = candidate_dist
-		var ramp := base_ramp_length
-		for node in ramp_length_by_start:
-			ramp = maxf(ramp, float(ramp_length_by_start[node]))
 		var rise := rise_want
 		if not short_culvert and not over_ground:
 			var max_distance := 0.0
-			for node in ramp_starts:
-				var node_dist: Dictionary = distances_by_start[str(node)]
-				for distance in node_dist.values():
-					max_distance = maxf(max_distance, float(distance))
+			for node_key in adjacency.keys():
+				var nearest_start_distance := INF
+				for start_node in ramp_starts:
+					var start_dist: Dictionary = distances_by_start[str(start_node)]
+					nearest_start_distance = minf(nearest_start_distance, float(start_dist.get(str(node_key), INF)))
+				max_distance = maxf(max_distance, nearest_start_distance)
 			rise = minf(rise_want, max_distance * RAMP_SLOPE)
 			base_ramp_length = rise / RAMP_SLOPE if rise > 0.01 else 0.0
-			ramp = base_ramp_length
-			for node in ramp_length_by_start:
-				ramp_length_by_start[node] = minf(float(ramp_length_by_start[node]), base_ramp_length)
-		for edge_id in component:
-					var edge: Dictionary = records[edge_id]
-					var raw: PackedVector3Array = edge["raw"]
-					var dense_check := subdivide(raw, 8.0, true)
-					var local_check := 0.0
-					for sample_i in dense_check.size():
-						if sample_i > 0:
-							local_check += Vector2(dense_check[sample_i].x - dense_check[sample_i - 1].x, dense_check[sample_i].z - dense_check[sample_i - 1].z).length()
-						if _point_over_ground_road_except(dense_check[sample_i], ground_grid, 4.0, landing_ground_ids, landing_positions):
-							var da_ground: float = float(candidate_dist.get(str(edge["a"]), INF))
-							var db_ground: float = float(candidate_dist.get(str(edge["b"]), INF))
-							var source_distance := minf(da_ground + local_check, db_ground + float(edge["length"]) - local_check)
-							nearest_ground = minf(nearest_ground, source_distance)
-			if not over_ground or nearest_ground >= ramp_length:
-				ramp_starts.append(candidate_node)
-		var dist_to_ramp := _bridge_graph_distances(_zero_node_distances(ramp_starts), adjacency, records)
-		var max_distance := 0.0
-		for node in dist_to_ramp:
-			max_distance = maxf(max_distance, float(dist_to_ramp[node]))
-		if ramp_starts.is_empty():
-			max_distance = INF
-		var rise := rise_want
-		var ramp := 0.0
-		if not short_culvert and over_ground:
-			# Preserve the required crossing clearance; the slightly longer ramp
-			# gives a small numerical margin at the 5.5% grade.
-			rise = rise_want
-			ramp = rise / RAMP_SLOPE
-		elif not short_culvert and not is_inf(max_distance):
-			rise = minf(rise_want, max_distance * RAMP_SLOPE)
-			ramp = rise / RAMP_SLOPE if rise > 0.01 else 0.0
-		elif not short_culvert:
-			ramp = 0.0
+			for start_node in ramp_starts:
+				ramp_length_by_start[str(start_node)] = minf(float(ramp_length_by_start[str(start_node)]), base_ramp_length)
+		var ramp := base_ramp_length
+		for start_node in ramp_starts:
+			ramp = maxf(ramp, float(ramp_length_by_start[str(start_node)]))
 		for edge_id in component:
 			var edge: Dictionary = records[edge_id]
 			var raw: PackedVector3Array = edge["raw"]
