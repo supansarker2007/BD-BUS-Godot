@@ -272,7 +272,7 @@ func _poll_poi() -> void:
 		if FileAccess.file_exists(str(item.get("bundled", ""))):
 			text = _gunzip(FileAccess.get_file_as_bytes(str(item["bundled"])))
 		if text == "" and FileAccess.file_exists(str(item["cache"])):
-			text = _gunzip(FileAccess.get_file_as_bytes(str(item["cache"]))
+			text = _gunzip(FileAccess.get_file_as_bytes(str(item["cache"])))
 		if text != "":
 			_parse_poi(text, rec)
 			continue
