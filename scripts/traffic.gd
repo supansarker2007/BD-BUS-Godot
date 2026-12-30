@@ -60,8 +60,8 @@ func _ready() -> void:
 	_m_light.emission_energy_multiplier = 1.0
 func _node_key(x: float, z: float) -> String:
 	return "%d_%d" % [int(round(x * 5.0)), int(round(z * 5.0))]
-func add_tile(key: String, features: Array) -> void:
-	var bridge_profiles := RoadShape.bridge_profiles(features)
+func add_tile(key: String, features: Array, context_features: Array = []) -> void:
+	var bridge_profiles := RoadShape.bridge_profiles(features, context_features)
 	if _by_tile.has(key):
 		remove_tile(key)
 	var ids: Array = []
