@@ -61,10 +61,12 @@ func _ready() -> void:
 func _node_key(x: float, z: float) -> String:
 	return "%d_%d" % [int(round(x * 5.0)), int(round(z * 5.0))]
 func add_tile(key: String, features: Array) -> void:
+	var bridge_profiles := RoadShape.bridge_profiles(features)
 	if _by_tile.has(key):
 		remove_tile(key)
 	var ids: Array = []
-	for f in features:
+	for feature_index in features.size():
+		var f = features[feature_index]
 		if not (f is Dictionary):
 			continue
 		var tags = f.get("tags", {})
@@ -95,10 +97,7 @@ func add_tile(key: String, features: Array) -> void:
 		var pts := PackedVector3Array()
 		var is_b := RoadShape.is_bridge(tags)
 		if is_b:
-			var raw := RoadShape.smooth(RoadShape.ground_pts(geometry), 1)
-			if raw.size() < 2:
-				continue
-			var profile: Dictionary = RoadShape.bridge_profile(raw, tags)
+			var profile: Dictionary = bridge_profiles.get(feature_index, {})
 			if profile.is_empty():
 				continue
 			pts = profile["pts"]
