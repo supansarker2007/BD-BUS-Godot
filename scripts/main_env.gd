@@ -41,7 +41,7 @@ var scenery: Node3D
 var street_detail: Node3D
 var route: Node3D
 var _env: Environment
-var _sky_mat: ProceduralSkyMaterial
+var _sky_mat: ShaderMaterial
 var _sun: DirectionalLight3D
 var _headlights: Array = []
 var _tod_index := 0
@@ -65,14 +65,10 @@ func _apply_time_of_day(index: int) -> void:
 	var p: Dictionary = TIME_PRESETS[_tod_index]
 	_night = float(p["night"])
 	if _sky_mat != null:
-		_sky_mat.sky_top_color = p["sky_top"]
-		_sky_mat.sky_horizon_color = p["sky_horizon"]
-		_sky_mat.sky_curve = float(p["sky_curve"])
-		_sky_mat.sky_energy_multiplier = float(p["sky_energy"])
-		_sky_mat.ground_bottom_color = p["ground_bottom"]
-		_sky_mat.ground_horizon_color = p["ground_horizon"]
-		_sky_mat.sun_angle_max = float(p["sun_angle"])
-		_sky_mat.sun_curve = 0.08
+		_sky_mat.set_shader_parameter("top_color", p["sky_top"])
+		_sky_mat.set_shader_parameter("horizon_color", p["sky_horizon"])
+		_sky_mat.set_shader_parameter("bottom_color", p["ground_bottom"])
+		_sky_mat.set_shader_parameter("horizon_curve", float(p["sky_curve"]))
 	if _env != null:
 		_env.ambient_light_color = p["ambient"]
 		_env.ambient_light_energy = float(p["amb_energy"])
@@ -179,15 +175,13 @@ func _build_environment() -> void:
 	_env = Environment.new()
 	_env.background_mode = Environment.BG_SKY
 	var sky := Sky.new()
-	_sky_mat = ProceduralSkyMaterial.new()
-	# Gradient sky with a sun disc and a wide horizon haze (values set per preset).
-	_sky_mat.sky_top_color = Color(0.22, 0.44, 0.78)
-	_sky_mat.sky_horizon_color = Color(0.94, 0.80, 0.62)
-	_sky_mat.sky_curve = 0.11
-	_sky_mat.ground_bottom_color = Color(0.24, 0.27, 0.19)
-	_sky_mat.ground_horizon_color = Color(0.94, 0.80, 0.62)
-	_sky_mat.sun_angle_max = 12.0
-	_sky_mat.sun_curve = 0.08
+	# Mobile sky: a single smooth vertical gradient, without the procedural
+	# sky's per-pixel sun/atmosphere calculations. The directional light still
+	# illuminates the world and supplies the visible sun lighting.
+	_sky_mat = ShaderMaterial.new()
+	var sky_shader := Shader.new()
+	sky_shader.code = "shader_type sky;\nuniform vec3 top_color : source_color = vec3(0.22, 0.44, 0.78);\nuniform vec3 horizon_color : source_color = vec3(0.94, 0.80, 0.62);\nuniform vec3 bottom_color : source_color = vec3(0.24, 0.27, 0.19);\nuniform float horizon_curve = 0.11;\nvoid sky() {\n\tfloat h = clamp(EYEDIR.y, -1.0, 1.0);\n\tfloat upper = smoothstep(-0.10, 0.95, h);\n\tvec3 c = mix(horizon_color, top_color, pow(upper, 1.0 + horizon_curve));\n\tif (h < 0.0) { c = mix(horizon_color, bottom_color, smoothstep(0.0, 0.75, -h)); }\n\tCOLOR = c;\n}\n"
+	_sky_mat.shader = sky_shader
 	sky.sky_material = _sky_mat
 	_env.sky = sky
 	_env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
