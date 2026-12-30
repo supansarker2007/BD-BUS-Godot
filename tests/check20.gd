@@ -28,7 +28,7 @@ func _run() -> void:
 	manager.request_tile("476_1808")
 	await process_frame
 	check(received.size() == 1 and received[0]["key"] == "476_1808" and int(received[0]["count"]) > 0, "bundled real road tile delivered from local gzip file")
-	check(manager.offline_hits == 1 and manager.net_downloads == 0 and manager.net_failures == 0 and manager.manifest_net_requests == 0, "bundled manifest and tile served with zero network requests")
+	check(manager.offline_hits == 1 and manager.net_requests == 0 and manager.net_downloads == 0 and manager.net_failures == 0 and manager.manifest_net_requests == 0, "bundled manifest and tile served with zero network requests")
 	manager.queue_free()
 	print("CHECK20 SUMMARY checks=%d pass=%d fails=%d" % [checks, checks - fails, fails])
 	quit(1 if fails > 0 else 0)
