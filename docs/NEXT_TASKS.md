@@ -3,12 +3,12 @@
 ## v0.16.3 performance pass
 - Mirror SubViewport is disabled in all chase/top views and updates only every third frame when the active camera is in Driver view and at least one mirror glass is inside the camera frustum.
 - Main NPC steering and road-query simulation runs at 30 Hz, with accumulated frame delta; road surface lookup is cached for 0.5 s per NPC. NPC path samples reuse per-vehicle dictionaries, and despawning iterates backwards instead of allocating a duplicate vehicle array every update.
-- Minimap invalidation checks run at 10 Hz and use squared movement distance; the image is still redrawn only when its center, heading, zoom or map-data version changes.
+- Scenery, street detail, building queue/rebuild checks and sun-flare positioning run at 10 Hz; minimap invalidation checks also run at 10 Hz and use squared movement distance; the image is still redrawn only when its center, heading, zoom or map-data version changes.
 - Added optional FPS / frame-time HUD readout (off by default) under Settings. Boot prints report environment, world build, first tile and first rendered frame timings.
 - Android Low/Medium use a low-cost ground-shader branch and a lightweight sky-gradient shader. Default Medium is 65% render scale, no MSAA and a 1024 shadow atlas; traffic budget scales with quality. High and Ultra retain higher visual budgets; Ultra is intended for stronger devices.
 - Static tile roads are already grouped into tile-level mesh surfaces and world scenery uses MultiMesh batching; this pass preserves those existing batching paths.
 - tests/check20.gd also guards the FPS default, Android render defaults, mirror gating, 30 Hz traffic, minimap throttling, shader paths and boot timing. Checks 13–20 remain in the Android CI loop; 16 KB alignment remains enforced at export.
-- Project/export metadata is already version 0.16.3. GitHub currently has v0.16.2 as its latest published release; v0.16.3 is pending a successful Android workflow.
+- Android export filters explicitly include the generated offline_map manifest and all gzip tiles so the bundled files are actually present in the APK. Project/export metadata is already version 0.16.3. GitHub currently has v0.16.2 as its latest published release; v0.16.3 is pending a successful Android workflow.
 
 ## Done in v0.16.3 (offline map bundle)
 - Android CI downloads the complete real OSM map-data set before Godot import/export: all road tiles, every multipart building file, landcover tiles, POI tiles and the manifest. Downloads are parallel and category counts are checked against the manifest; incomplete data fails the build. The generated `data/offline_map/` directory is ignored by git.
