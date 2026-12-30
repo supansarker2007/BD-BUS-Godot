@@ -542,7 +542,7 @@ func _find_start_on_roads(features: Array, target: Vector2) -> Dictionary:
 				fallback_score = score
 				var fallback_dir := ab.normalized()
 				fallback = {"pos": Vector3(p.x, 0.0, p.y), "heading": atan2(-fallback_dir.x, -fallback_dir.y), "name": str(tags.get("name", highway)), "width": width}
-			if way_length >= 60.0 and junction_clear and score < best_score:
+			if sqrt(length_sq) >= 60.0 and junction_clear and score < best_score:
 				best_score = score
 				var dir := ab.normalized()
 				best = {"pos": Vector3(p.x, 0.0, p.y), "heading": atan2(-dir.x, -dir.y), "name": str(tags.get("name", highway)), "width": width}
