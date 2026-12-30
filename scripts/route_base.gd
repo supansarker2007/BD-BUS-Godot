@@ -3,6 +3,7 @@ const START_LAT := 23.818502
 const START_LON := 90.414495
 const BASE_URL := "https://supansarker2007.github.io/BD-BUS/map-data/"
 const CACHE_DIR := "user://map_cache/poi"
+const OFFLINE_DIR := "res://data/offline_map/poi"
 const STOP_SPACING := 150.0
 const ROUTE_STOPS := 6
 const STOP_RADIUS := 16.0
@@ -135,7 +136,7 @@ func add_tile(key: String, features: Array) -> void:
 		var rec := {"done": false, "key": key}
 		_poi_tiles[key] = rec
 		var cpath := CACHE_DIR + "/" + key + ".json.gz"
-		_poi_queue.append({"url": BASE_URL + "poi/" + key + ".json.gz", "cache": cpath, "rec": rec})
+		_poi_queue.append({"url": BASE_URL + "poi/" + key + ".json.gz", "cache": cpath, "bundled": OFFLINE_DIR + "/" + key + ".json.gz", "rec": rec})
 func remove_tile(key: String) -> void:
 	if _fuel_stations.size() > 0:
 		var keep_f: Array = []
@@ -269,6 +270,8 @@ func _poll_poi() -> void:
 		var text := ""
 		if FileAccess.file_exists(str(item["cache"])):
 			text = _gunzip(FileAccess.get_file_as_bytes(str(item["cache"])))
+		if text == "" and FileAccess.file_exists(str(item.get("bundled", ""))):
+			text = _gunzip(FileAccess.get_file_as_bytes(str(item["bundled"])))
 		if text != "":
 			_parse_poi(text, rec)
 			continue
