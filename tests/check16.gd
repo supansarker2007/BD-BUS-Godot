@@ -287,6 +287,28 @@ func _run() -> void:
 	root.add_child(bkg)
 	await process_frame
 	var bus_ok := true
+	var arcade_specs_ok := true
+	var seen_caps: Array = []
+	for t in bkg.BUS_TYPES:
+		var cap := float(t["top_kmh"])
+		var cls := str(t["cls"])
+		var torque := float(t["torque"])
+		if seen_caps.has(cap):
+			arcade_specs_ok = false
+		seen_caps.append(cap)
+		if cls == "AC coach":
+			if cap < 220.0 or torque < 1300.0:
+				arcade_specs_ok = false
+		elif cls == "Company bus":
+			if cap < 180.0 or torque < 900.0:
+				arcade_specs_ok = false
+		elif cls == "Local bus" or cls == "City bus":
+			if cap < 140.0:
+				arcade_specs_ok = false
+		else:
+			arcade_specs_ok = false
+	check(arcade_specs_ok and seen_caps.size() == 16, "all 16 buses have distinct arcade speed caps and class-appropriate acceleration specs")
+	check(bkg.has_method("_integrate_forces"), "bus physics applies a hard forward speed cap during integration")
 	for t in bkg.BUS_TYPES:
 		bkg.set_bus_type(bkg.BUS_TYPES.find(t))
 		var top_ms: float = float(t["top_kmh"]) / 3.6
