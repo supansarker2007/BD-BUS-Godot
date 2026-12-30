@@ -26,7 +26,7 @@ func _load_tile(key: String) -> Array:
 			return local_data
 	var url := "https://supansarker2007.github.io/BD-BUS/map-data/%s.json.gz" % key
 	var req := HTTPRequest.new()
-	req.timeout = 45.0
+	req.timeout = 12.0
 	get_root().add_child(req)
 	var err := req.request(url)
 	if err != OK:
@@ -74,7 +74,7 @@ func _run() -> void:
 	await process_frame
 	var keys: Array = ["476_1808"]
 	var tile_data: Dictionary = {"476_1808": await _load_tile("476_1808")}
-	for candidate in ["476_1807", "475_1808", "475_1807", "477_1807"]:
+	for candidate in ["476_1809", "476_1807", "475_1808", "477_1807"]:
 		if tile_data.size() >= 2:
 			break
 		var candidate_features: Array = await _load_tile(candidate)
