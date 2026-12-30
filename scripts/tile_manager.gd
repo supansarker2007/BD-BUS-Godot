@@ -46,17 +46,17 @@ func _ready() -> void:
 
 func start() -> void:
 	_ensure_dirs()
-	var cache_path := CACHE_DIR + "/manifest.json"
-	if FileAccess.file_exists(cache_path):
-		var parsed = JSON.parse_string(FileAccess.get_file_as_string(cache_path))
-		if parsed is Dictionary and parsed.has("tileDegrees"):
-			_apply_manifest(parsed)
-			return
 	var bundled_manifest := OFFLINE_DIR + "/manifest.json"
 	if FileAccess.file_exists(bundled_manifest):
 		var bundled = JSON.parse_string(FileAccess.get_file_as_string(bundled_manifest))
 		if bundled is Dictionary and bundled.has("tileDegrees"):
 			_apply_manifest(bundled)
+			return
+	var cache_path := CACHE_DIR + "/manifest.json"
+	if FileAccess.file_exists(cache_path):
+		var parsed = JSON.parse_string(FileAccess.get_file_as_string(cache_path))
+		if parsed is Dictionary and parsed.has("tileDegrees"):
+			_apply_manifest(parsed)
 			return
 	_request_manifest()
 
@@ -122,19 +122,19 @@ func request_tile(key: String) -> void:
 	_requested[key] = true
 	failed_tiles.erase(key)
 	var cache_path := CACHE_DIR + "/" + key + ".json.gz"
-	if FileAccess.file_exists(cache_path):
-		var raw := FileAccess.get_file_as_bytes(cache_path)
-		var text := _gunzip(raw)
-		if text != "":
-			cache_hits += 1
-			_deliver(key, text, false)
-			return
 	var bundled_path := OFFLINE_DIR + "/tiles/" + key + ".json.gz"
 	if FileAccess.file_exists(bundled_path):
 		var bundled_text := _gunzip(FileAccess.get_file_as_bytes(bundled_path))
 		if bundled_text != "":
 			offline_hits += 1
 			_deliver(key, bundled_text, false)
+			return
+	if FileAccess.file_exists(cache_path):
+		var raw := FileAccess.get_file_as_bytes(cache_path)
+		var text := _gunzip(raw)
+		if text != "":
+			cache_hits += 1
+			_deliver(key, text, false)
 			return
 	_queue.append({"key": key, "tries": 0, "replace": false})
 	_pump()
