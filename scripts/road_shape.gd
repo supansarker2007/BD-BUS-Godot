@@ -154,6 +154,23 @@ static func bridge_profiles(features: Array) -> Dictionary:
 			var half := Geo.road_width(tags) * 0.5
 			for i in range(pts.size() - 1):
 				ground_segments.append({"a": pts[i], "b": pts[i + 1], "half": half})
+	# Spatially bucket ground segments so bridge overlap checks stay local
+	# instead of scanning every road segment for every bridge sample.
+	var ground_grid: Dictionary = {}
+	for seg in ground_segments:
+		var a: Vector3 = seg["a"]
+		var b: Vector3 = seg["b"]
+		var reach: float = float(seg["half"]) + 5.0
+		var min_x := int(floor((minf(a.x, b.x) - reach) / 64.0))
+		var max_x := int(floor((maxf(a.x, b.x) + reach) / 64.0))
+		var min_z := int(floor((minf(a.z, b.z) - reach) / 64.0))
+		var max_z := int(floor((maxf(a.z, b.z) + reach) / 64.0))
+		for cz in range(min_z, max_z + 1):
+			for cx in range(min_x, max_x + 1):
+				var cell := Vector2i(cx, cz)
+				if not ground_grid.has(cell):
+					ground_grid[cell] = []
+				ground_grid[cell].append(seg)
 	var result: Dictionary = {}
 	var visited: Dictionary = {}
 	for seed in records.keys():
@@ -180,7 +197,7 @@ static func bridge_profiles(features: Array) -> Dictionary:
 		var ramp_starts: Array = []
 		for node in terminals:
 			var p: Vector3 = node_positions[node]
-			if not _node_over_ground_road(p, ground_segments, 3.0):
+			if not _node_over_ground_road(p, ground_grid, 3.0):
 				ramp_starts.append(node)
 		var dist_to_ramp: Dictionary = {}
 		for node in ramp_starts:
@@ -211,7 +228,7 @@ static func bridge_profiles(features: Array) -> Dictionary:
 			rise_want = maxf(rise_want, deck_rise(edge["tags"]))
 			var raw: PackedVector3Array = edge["raw"]
 			for pi in range(0, raw.size(), 2):
-				if _point_over_ground_road(raw[pi], ground_segments, 4.0):
+				if _point_over_ground_road(raw[pi], ground_grid, 4.0):
 					over_ground = true
 					break
 		if over_ground:
@@ -308,16 +325,17 @@ static func _point_segment_distance(p: Vector3, a: Vector3, b: Vector3) -> float
 	var t := clampf(ap.dot(ab) / maxf(ab.length_squared(), 0.0001), 0.0, 1.0)
 	return Vector2(p.x, p.z).distance_to(Vector2(a.x, a.z) + ab * t)
 
-static func _point_over_ground_road(p: Vector3, ground_segments: Array, extra: float) -> bool:
-	for seg in ground_segments:
+static func _point_over_ground_road(p: Vector3, ground_grid: Dictionary, extra: float) -> bool:
+	var cell := Vector2i(int(floor(p.x / 64.0)), int(floor(p.z / 64.0)))
+	for seg in ground_grid.get(cell, []):
 		var a: Vector3 = seg["a"]
 		var b: Vector3 = seg["b"]
 		if _point_segment_distance(p, a, b) <= float(seg["half"]) + extra:
 			return true
 	return false
 
-static func _node_over_ground_road(p: Vector3, ground_segments: Array, extra: float) -> bool:
-	return _point_over_ground_road(p, ground_segments, extra)
+static func _node_over_ground_road(p: Vector3, ground_grid: Dictionary, extra: float) -> bool:
+	return _point_over_ground_road(p, ground_grid, extra)
 static func profile_height_at(profile: Dictionary, x: float, z: float) -> float:
 	return float(profile.get("rise", 0.0))
 const BUS_HALF_W := 1.25
