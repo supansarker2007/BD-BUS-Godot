@@ -12,6 +12,7 @@ const ZOOM_PPM := [0.62, 0.30, 0.14]
 const ZOOM_NAMES := ["Near", "Normal", "Far"]
 const MOVE_REDRAW_M := 4.0
 const TURN_REDRAW_RAD := 0.045
+const UPDATE_INTERVAL := 0.10
 const CORNER_R := 26.0
 
 const COL_BG := Color8(20, 24, 30, 242)
@@ -37,6 +38,8 @@ var redraw_count := 0
 var last_redraw_usec := 0
 var frames := 0
 var total_update_usec := 0
+var _update_accum := 0.0
+var _cached_heading_up := false
 
 var _img: Image
 var _tex: ImageTexture
@@ -143,32 +146,42 @@ func handle_tap(local: Vector2) -> void:
 ## Called every frame by the HUD. Almost always just a cheap distance/heading
 ## check; the texture is redrawn only when needed.
 func update(bus_pos: Vector3, heading: float) -> void:
+	# The minimap only needs to reconsider its texture 10 times per second.
+	# This avoids per-frame settings lookups and Vector2 allocations while
+	# keeping movement and heading changes responsive.
+	_update_accum += get_process_delta_time()
+	if _update_accum < UPDATE_INTERVAL:
+		return
+	_update_accum = fmod(_update_accum, UPDATE_INTERVAL)
 	var t0 := Time.get_ticks_usec()
 	frames += 1
 	var sd = get_node_or_null("/root/Settings")
-	var hu := false
 	if sd != null:
-		hu = int(sd.get_value("controls", "minimap_heading_up")) == 1
-	var cur := Vector2(bus_pos.x, bus_pos.z)
+		_cached_heading_up = int(sd.get_value("controls", "minimap_heading_up")) == 1
+	var cur_x := bus_pos.x
+	var cur_z := bus_pos.z
+	var version := _data_version()
 	var need := false
-	if _last_zoom != zoom_index or _last_heading_up != hu or _last_version != _data_version():
+	if _last_zoom != zoom_index or _last_heading_up != _cached_heading_up or _last_version != version:
 		need = true
-	elif _last_center.x == INF or cur.distance_to(_last_center) > MOVE_REDRAW_M:
-		need = true
-	elif absf(angle_difference(_last_heading, heading)) > TURN_REDRAW_RAD:
-		need = true
+	else:
+		var dx := cur_x - _last_center.x
+		var dz := cur_z - _last_center.y
+		if dx * dx + dz * dz > MOVE_REDRAW_M * MOVE_REDRAW_M:
+			need = true
+		elif absf(angle_difference(_last_heading, heading)) > TURN_REDRAW_RAD:
+			need = true
 	if need:
-		heading_up = hu
-		_center = cur
+		heading_up = _cached_heading_up
+		_center = Vector2(cur_x, cur_z)
 		_heading = heading
-		_last_center = cur
+		_last_center = _center
 		_last_heading = heading
 		_last_zoom = zoom_index
-		_last_heading_up = hu
-		_last_version = _data_version()
+		_last_heading_up = _cached_heading_up
+		_last_version = version
 		redraw()
 	total_update_usec += Time.get_ticks_usec() - t0
-
 
 func _data_version() -> int:
 	if map_data == null:
