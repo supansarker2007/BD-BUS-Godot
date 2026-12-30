@@ -17,8 +17,8 @@ const AA_NAMES := ["Off", "2x MSAA", "4x MSAA"]
 ## Render cost per quality preset. Low is for weak phones, Ultra for 8 Gen 3.
 const PRESETS := [
 	{"scale": 0, "shadow": 1, "view": 0, "aa": 0},   # Low
-	{"scale": 2, "shadow": 2, "view": 1, "aa": 1},   # Medium
-	{"scale": 4, "shadow": 3, "view": 2, "aa": 2},   # High
+	{"scale": 1, "shadow": 1, "view": 1, "aa": 0},   # Medium
+	{"scale": 3, "shadow": 2, "view": 2, "aa": 0},   # High
 	{"scale": 4, "shadow": 3, "view": 3, "aa": 2},   # Ultra
 ]
 const SHADOW_DIST := [0.0, 60.0, 120.0, 200.0]
@@ -50,7 +50,7 @@ const FX_NAMES := {
 }
 
 const SECTIONS := {
-	"graphics": {"quality": 1, "fps_limit": 2, "resolution_scale": 2, "shadow_quality": 2, "view_distance": 1, "anti_aliasing": 1, "building_detail": 2, "trees": 1, "ground_detail": 1, "reflections": 1, "glow": 1, "light_shafts": 0, "vignette": 1, "bus_pbr": 1},
+	"graphics": {"quality": 1, "fps_limit": 2, "resolution_scale": 1, "shadow_quality": 1, "view_distance": 1, "anti_aliasing": 0, "show_performance": false, "building_detail": 2, "trees": 1, "ground_detail": 1, "reflections": 1, "glow": 1, "light_shafts": 0, "vignette": 1, "bus_pbr": 1},
 	"sound": {"master": 0.85, "engine": 0.90, "environment": 0.80, "traffic": 0.80, "music": 0.50},
 	"controls": {"steering_sensitivity": 1.0, "button_layout": 0, "vibration": true, "camera_sensitivity": 1.0, "minimap_heading_up": 0},
 }
@@ -137,6 +137,7 @@ func _sanitize() -> void:
 	g["shadow_quality"] = clampi(int(g["shadow_quality"]), 0, SHADOW_NAMES.size() - 1)
 	g["view_distance"] = clampi(int(g["view_distance"]), 0, VIEW_NAMES.size() - 1)
 	g["anti_aliasing"] = clampi(int(g["anti_aliasing"]), 0, AA_NAMES.size() - 1)
+	g["show_performance"] = bool(g.get("show_performance", false))
 	for k in FX_KEYS:
 		g[k] = clampi(int(g[k]), 0, (FX_NAMES[k] as Array).size() - 1)
 	for k in ["master", "engine", "environment", "traffic", "music"]:
@@ -168,6 +169,7 @@ func render_values() -> Dictionary:
 		fog_mul = ULTRA_FOG_MUL
 	return {
 		"fps_limit": int(FPS_CHOICES[int(g["fps_limit"])]),
+		"show_performance": bool(g["show_performance"]),
 		"msaa": int(MSAA_VALUES[aa]),
 		"scale_3d": float(SCALE_CHOICES[sc]),
 		"shadow_on": shadow_on,
