@@ -13,12 +13,12 @@ import urllib.request
 BASE = "https://supansarker2007.github.io/BD-BUS/map-data/"
 ROOT = pathlib.Path("data/offline_map")
 SOUTH, NORTH, WEST, EAST, TILE = 20.45, 26.80, 87.90, 92.90, 0.05
-WORKERS = 64
+WORKERS = 8
 EXPECTED = {"tiles": 5937, "landcover": 4134, "poi": 2835}
 
 def fetch(path):
     url = BASE + path
-    for attempt in range(5):
+    for attempt in range(9):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "BD-BUS-offline-bundler/1.0"})
             with urllib.request.urlopen(req, timeout=35) as response:
@@ -34,12 +34,21 @@ def fetch(path):
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 return None
-            if exc.code not in (408, 425, 429, 500, 502, 503, 504) or attempt == 4:
+            if exc.code not in (408, 425, 429, 500, 502, 503, 504) or attempt == 8:
                 raise
         except (urllib.error.URLError, TimeoutError, OSError):
-            if attempt == 4:
+            if attempt == 8:
                 raise
-        time.sleep(min(2 ** attempt, 12))
+        if isinstance(exc, urllib.error.HTTPError) and exc.code == 429:
+                retry_after = exc.headers.get("Retry-After", "")
+                try:
+                    wait_seconds = max(10, min(60, int(retry_after)))
+                except (TypeError, ValueError):
+                    wait_seconds = min(60, 15 * (attempt + 1))
+            else:
+                wait_seconds = min(20, 2 ** attempt)
+            print(f"Retry {attempt + 1}/9 after {wait_seconds}s: {url}", flush=True)
+            time.sleep(wait_seconds)
     return None
 
 def run_batch(label, paths, expected=None):
