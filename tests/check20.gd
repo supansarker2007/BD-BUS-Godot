@@ -41,6 +41,7 @@ func _run() -> void:
 	check(mirror_source.contains("_mirror_glass_visible_to_driver") and mirror_source.contains("SubViewport.UPDATE_DISABLED"), "mirror viewport is disabled outside visible driver view")
 	var main_source := FileAccess.get_file_as_string("res://scripts/main.gd")
 	check(main_source.contains("TRAFFIC_STEP := 1.0 / 30.0") and main_source.contains("traffic.update(traffic_delta"), "NPC steering updates at 30 Hz")
+	check(main_source.contains("WORLD_STEP := 0.10"), "scenery and building update pumps are throttled to 10 Hz")
 	check(main_source.contains("simple_mode > 0.5") and main_source.contains("BD_BOOT first_frame_ms"), "cheap ground shader path and boot timing are present")
 	var traffic_source := FileAccess.get_file_as_string("res://scripts/traffic.gd")
 	check(traffic_source.contains("_sample_into") and traffic_source.contains("surface_timer"), "NPC path samples are reused and road lookups are throttled")
