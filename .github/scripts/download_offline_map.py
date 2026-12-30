@@ -3,90 +3,86 @@
 import concurrent.futures
 import json
 import math
-import os
 import pathlib
 import sys
+import threading
 import time
-import urllib.error
-import urllib.request
+
+import requests
+from requests.adapters import HTTPAdapter
 
 BASE = "https://supansarker2007.github.io/BD-BUS/map-data/"
 ROOT = pathlib.Path("data/offline_map")
 SOUTH, NORTH, WEST, EAST, TILE = 20.45, 26.80, 87.90, 92.90, 0.05
-WORKERS = 8
-EXPECTED = {"tiles": 5937, "landcover": 4134, "poi": 2835}
+WORKERS = 24
+MAX_ATTEMPTS = 9
+_thread_local = threading.local()
+
+def session():
+    """One persistent keep-alive connection pool per worker thread."""
+    if not hasattr(_thread_local, "session"):
+        client = requests.Session()
+        adapter = HTTPAdapter(pool_connections=1, pool_maxsize=1, max_retries=0, pool_block=True)
+        client.mount("https://", adapter)
+        client.headers.update({"User-Agent": "BD-BUS-offline-bundler/1.0", "Connection": "keep-alive"})
+        _thread_local.session = client
+    return _thread_local.session
+
+def retry_delay(response, attempt):
+    if response is not None and response.status_code == 429:
+        value = response.headers.get("Retry-After", "")
+        try:
+            return max(2, min(60, int(value)))
+        except (TypeError, ValueError):
+            return min(60, 5 * (attempt + 1))
+    return min(30, 2 ** attempt)
 
 def fetch(path):
     url = BASE + path
-    for attempt in range(9):
+    for attempt in range(MAX_ATTEMPTS):
+        response = None
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "BD-BUS-offline-bundler/1.0"})
-            with urllib.request.urlopen(req, timeout=35) as response:
-                if response.status != 200:
-                    raise RuntimeError(f"HTTP {response.status}: {url}")
-                data = response.read()
-            if not data.startswith(b"\x1f\x8b"):
+            response = session().get(url, timeout=(12, 45), stream=False)
+            if response.status_code == 404:
+                return None
+            if response.status_code in (408, 425, 429, 500, 502, 503, 504):
+                if attempt == MAX_ATTEMPTS - 1:
+                    response.raise_for_status()
+                wait = retry_delay(response, attempt)
+                print(f"Retry {attempt + 1}/{MAX_ATTEMPTS} in {wait}s: HTTP {response.status_code} {url}", flush=True)
+                time.sleep(wait)
+                continue
+            response.raise_for_status()
+            data = response.content
+            if not data.startswith(b"\\x1f\\x8b"):
                 raise RuntimeError(f"Not gzip data: {url}")
             target = ROOT / (path if "/" in path else "tiles/" + path)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
             return path
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                return None
-            if exc.code not in (408, 425, 429, 500, 502, 503, 504) or attempt == 8:
+        except requests.RequestException:
+            if attempt == MAX_ATTEMPTS - 1:
                 raise
-            if exc.code == 429:
-                retry_after = exc.headers.get("Retry-After", "")
-                try:
-                    wait_seconds = max(10, min(60, int(retry_after)))
-                except (TypeError, ValueError):
-                    wait_seconds = min(60, 15 * (attempt + 1))
-            else:
-                wait_seconds = min(20, 2 ** attempt)
-        except (urllib.error.URLError, TimeoutError, OSError):
-            if attempt == 8:
-                raise
-            wait_seconds = min(20, 2 ** attempt)
-        print(f"Retry {attempt + 1}/9 after {wait_seconds}s: {url}", flush=True)
-        time.sleep(wait_seconds)
+            wait = retry_delay(response, attempt)
+            print(f"Retry {attempt + 1}/{MAX_ATTEMPTS} in {wait}s: {url}", flush=True)
+            time.sleep(wait)
+        finally:
+            if response is not None:
+                response.close()
     return None
-
-def run_batch(label, paths, expected=None):
-    paths = list(paths)
-    print(f"{label}: probing {len(paths):,} candidate files with {WORKERS} parallel workers", flush=True)
-    found = []
-    errors = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        futures = {pool.submit(fetch, p): p for p in paths}
-        done = 0
-        for future in concurrent.futures.as_completed(futures):
-            done += 1
-            try:
-                result = future.result()
-                if result:
-                    found.append(result)
-            except Exception as exc:
-                errors.append((futures[future], str(exc)))
-            if done % 2000 == 0 or done == len(futures):
-                print(f"{label}: {done:,}/{len(futures):,} checked; {len(found):,} downloaded; {len(errors):,} errors", flush=True)
-    if errors:
-        raise RuntimeError(f"{label}: {len(errors)} download errors; first: {errors[:5]}")
-    if expected is not None and len(found) != expected:
-        raise RuntimeError(f"{label}: expected {expected} files from manifest, found {len(found)}")
-    return found
 
 def main():
     ROOT.mkdir(parents=True, exist_ok=True)
-    manifest_path = ROOT / "manifest.json"
-    manifest = json.loads(urllib.request.urlopen(BASE + "manifest.json", timeout=30).read().decode("utf-8"))
+    manifest_response = requests.get(BASE + "manifest.json", timeout=(12, 45))
+    manifest_response.raise_for_status()
+    manifest = manifest_response.json()
     if not isinstance(manifest, dict) or float(manifest.get("tileDegrees", 0)) != TILE:
         raise RuntimeError("Unexpected map-data manifest or tile size")
-    manifest_path.write_text(json.dumps(manifest, separators=(",", ":")) + "\n", encoding="utf-8")
+    (ROOT / "manifest.json").write_text(json.dumps(manifest, separators=(",", ":")) + "\\n", encoding="utf-8")
+
     lat_ids = range(math.floor(SOUTH / TILE), math.floor(NORTH / TILE) + 1)
     lon_ids = range(math.floor(WEST / TILE), math.floor(EAST / TILE) + 1)
     keys = [f"{lat}_{lon}" for lat in lat_ids for lon in lon_ids]
-    # Road, POI and landcover filenames are keyed by the same published 0.05-degree grid.
     road_paths = [f"{key}.json.gz" for key in keys]
     land_paths = [f"landcover/{key}.json.gz" for key in keys]
     poi_paths = [f"poi/{key}.json.gz" for key in keys]
@@ -101,20 +97,20 @@ def main():
         for part in range(count):
             suffix = f"_part{part}" if count > 1 else ""
             building_paths.append(f"buildings/{key}{suffix}.json.gz")
+
     jobs = [
         ("roads", "tiles", road_paths, int(manifest["tileCount"])),
         ("landcover", "landcover", land_paths, int(manifest["landcoverTileCount"])),
         ("POI", "poi", poi_paths, int(manifest["poiTileCount"])),
         ("buildings", "buildings", building_paths, int(manifest["buildingPartFileCount"])),
     ]
-    # Four independent categories download concurrently; each category also uses a bounded pool.
-    # A single shared pool avoids multiplying the connection count.
     all_paths = [(label, folder, path) for label, folder, paths, _ in jobs for path in paths]
     expected = {folder: count for _, folder, _, count in jobs}
     counts = {folder: 0 for folder in expected}
     errors = []
     print(f"Manifest: roads={expected['tiles']}, buildings={expected['buildings']}, landcover={expected['landcover']}, POI={expected['poi']}", flush=True)
-    print(f"Candidate URLs: {len(all_paths):,}; manifest compressed size={int(manifest.get('mapDataSizeBytes', 0)):,} bytes", flush=True)
+    print(f"Candidate URLs: {len(all_paths):,}; manifest compressed size={int(manifest.get('mapDataSizeBytes', 0)):,} bytes; workers={WORKERS}", flush=True)
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=WORKERS) as pool:
         futures = {pool.submit(fetch, path): (label, folder, path) for label, folder, path in all_paths}
         done = 0
@@ -126,8 +122,9 @@ def main():
                     counts[folder] += 1
             except Exception as exc:
                 errors.append((path, str(exc)))
-            if done % 3000 == 0 or done == len(futures):
+            if done % 500 == 0 or done == len(futures):
                 print(f"Offline map download: {done:,}/{len(futures):,}; counts={counts}; errors={len(errors)}", flush=True)
+
     if errors:
         raise RuntimeError(f"Map download failed ({len(errors)} errors); first: {errors[:8]}")
     for folder, count in expected.items():
