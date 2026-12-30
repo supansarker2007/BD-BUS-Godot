@@ -15,7 +15,7 @@ static func ground_y(x: float, z: float) -> float:
 	return ROAD_BASE_Y + terrain_height(x, z)
 static func is_bridge(tags: Dictionary) -> bool:
 	var b := str(tags.get("bridge", "")).strip_edges().to_lower()
-	return b != "" and b != "no"
+	return b == "yes" or b == "viaduct"
 static func layer_of(tags: Dictionary) -> int:
 	var t := str(tags.get("layer", "0")).strip_edges()
 	if t.is_valid_int():
@@ -113,20 +113,168 @@ static func ground_road(geometry: Array) -> PackedVector3Array:
 	pts = subdivide(pts, MAX_SEG, false)
 	pts = simplify(pts, 6.0, 12.0)
 	return pts
+## Builds one shared elevation profile for each connected component of bridge ways.
+## OSM often splits a single flyover into many ways; endpoints are joined within
+## 0.5 m so only the true ends of the complete chain can ramp.
+static func bridge_profiles(features: Array) -> Dictionary:
+	var records: Dictionary = {}
+	var adjacency: Dictionary = {}
+	var node_positions: Dictionary = {}
+	var ground_segments: Array = []
+	for fi in features.size():
+		var feature = features[fi]
+		if not (feature is Dictionary):
+			continue
+		var tags = feature.get("tags", {})
+		if not (tags is Dictionary):
+			continue
+		var geometry: Array = feature.get("geometry", [])
+		if geometry.size() < 2:
+			continue
+		if is_bridge(tags):
+			var raw := smooth(ground_pts(geometry), 1)
+			if raw.size() < 2:
+				continue
+			var length := _polyline_length(raw)
+			if length < 0.5:
+				continue
+			var a := _bridge_node_key(raw[0])
+			var b := _bridge_node_key(raw[raw.size() - 1])
+			records[fi] = {"raw": raw, "tags": tags, "a": a, "b": b, "length": length}
+			node_positions[a] = raw[0]
+			node_positions[b] = raw[raw.size() - 1]
+			if not adjacency.has(a):
+				adjacency[a] = []
+			if not adjacency.has(b):
+				adjacency[b] = []
+			adjacency[a].append(fi)
+			adjacency[b].append(fi)
+		elif TileBuilder.ROAD_CLASSES.has(str(tags.get("highway", ""))):
+			var pts := ground_pts(geometry)
+			var half := Geo.road_width(tags) * 0.5
+			for i in range(pts.size() - 1):
+				ground_segments.append({"a": pts[i], "b": pts[i + 1], "half": half})
+	var result: Dictionary = {}
+	var visited: Dictionary = {}
+	for seed in records.keys():
+		if visited.has(seed):
+			continue
+		var component: Array = []
+		var queue: Array = [seed]
+		visited[seed] = true
+		while not queue.is_empty():
+			var edge_id: int = int(queue.pop_front())
+			component.append(edge_id)
+			var edge: Dictionary = records[edge_id]
+			for node in [str(edge["a"]), str(edge["b"])]:
+				for next_id in adjacency.get(node, []):
+					if not visited.has(next_id):
+						visited[next_id] = true
+						queue.append(next_id)
+		var terminals: Array = []
+		for edge_id in component:
+			var edge: Dictionary = records[edge_id]
+			for node in [str(edge["a"]), str(edge["b"])]:
+				if adjacency[node].size() == 1 and not terminals.has(node):
+					terminals.append(node)
+		var ramp_starts: Array = []
+		for node in terminals:
+			var p: Vector3 = node_positions[node]
+			if not _node_over_ground_road(p, ground_segments, 3.0):
+				ramp_starts.append(node)
+		var dist_to_ramp: Dictionary = {}
+		for node in ramp_starts:
+			dist_to_ramp[node] = 0.0
+		# Dijkstra on the endpoint graph; components are small and tile-local.
+		var pending: Array = ramp_starts.duplicate()
+		while not pending.is_empty():
+			var best_i := 0
+			for i in range(1, pending.size()):
+				if float(dist_to_ramp[pending[i]]) < float(dist_to_ramp[pending[best_i]]):
+					best_i = i
+			var node: String = str(pending.pop_at(best_i))
+			var base_dist: float = float(dist_to_ramp[node])
+			for edge_id in adjacency.get(node, []):
+				var edge: Dictionary = records[edge_id]
+				var other: String = str(edge["b"]) if str(edge["a"]) == node else str(edge["a"])
+				var candidate := base_dist + float(edge["length"])
+				if not dist_to_ramp.has(other) or candidate < float(dist_to_ramp[other]):
+					dist_to_ramp[other] = candidate
+					if not pending.has(other):
+						pending.append(other)
+		var total_len := 0.0
+		var rise_want := 0.0
+		var over_ground := false
+		for edge_id in component:
+			var edge: Dictionary = records[edge_id]
+			total_len += float(edge["length"])
+			rise_want = maxf(rise_want, deck_rise(edge["tags"]))
+			var raw: PackedVector3Array = edge["raw"]
+			for pi in range(0, raw.size(), 2):
+				if _point_over_ground_road(raw[pi], ground_segments, 4.0):
+					over_ground = true
+					break
+		if over_ground:
+			rise_want = maxf(rise_want, 5.6)
+		# Tiny culverts stay almost flush and do not get a visible approach ramp.
+		var short_culvert := total_len < 20.0 and not over_ground
+		if short_culvert:
+			rise_want = 0.05
+		var max_distance := 0.0
+		for node in dist_to_ramp:
+			max_distance = maxf(max_distance, float(dist_to_ramp[node]))
+		if ramp_starts.is_empty():
+			max_distance = INF
+		var rise := rise_want
+		var ramp := 0.0
+		if not short_culvert and not is_inf(max_distance):
+			rise = minf(rise_want, max_distance * RAMP_SLOPE)
+			ramp = rise / RAMP_SLOPE if rise > 0.01 else 0.0
+		elif not short_culvert:
+			ramp = 0.0
+		for edge_id in component:
+			var edge: Dictionary = records[edge_id]
+			var raw: PackedVector3Array = edge["raw"]
+			var a_key: String = str(edge["a"])
+			var b_key: String = str(edge["b"])
+			var da: float = float(dist_to_ramp.get(a_key, INF))
+			var db: float = float(dist_to_ramp.get(b_key, INF))
+			var dense := subdivide(raw, MAX_BRIDGE_SEG, true)
+			var out := PackedVector3Array()
+			var local_dist := 0.0
+			for pi in dense.size():
+				if pi > 0:
+					local_dist += Vector2(dense[pi].x - dense[pi - 1].x, dense[pi].z - dense[pi - 1].z).length()
+				var p := dense[pi]
+				var distance_from_ramp := minf(da + local_dist, db + float(edge["length"]) - local_dist)
+				var elevation := rise
+				if short_culvert:
+					elevation = 0.05
+				elif ramp > 0.0:
+					elevation *= smoothstep(0.0, ramp, distance_from_ramp)
+				p.y = ground_y(p.x, p.z) + elevation
+				out.append(p)
+			result[edge_id] = {
+				"pts": out, "ramp": ramp, "rise": rise, "length": float(edge["length"]),
+				"deck_from": ramp, "deck_to": maxf(0.0, float(edge["length"]) - ramp),
+				"chain_length": total_len, "over_ground": over_ground,
+				"ramp_start_a": ramp_starts.has(a_key), "ramp_start_b": ramp_starts.has(b_key),
+			}
+	return result
+
 static func bridge_profile(pts: PackedVector3Array, tags: Dictionary) -> Dictionary:
-	var n := pts.size()
-	if n < 2:
+	var feature := {"tags": tags, "geometry": []}
+	for p in pts:
+		feature["geometry"].append({"lat": 0.0, "lon": 0.0})
+	# Compatibility fallback for callers without the source geometry.
+	var length := _polyline_length(pts)
+	if length < 0.5:
 		return {}
-	var length := 0.0
-	for i in n - 1:
-		length += Vector2(pts[i + 1].x - pts[i].x, pts[i + 1].z - pts[i].z).length()
-	if length < 1.0:
-		return {}
-	var rise_want := deck_rise(tags)
-	var ramp := clampf(rise_want / RAMP_SLOPE, 6.0, length * 0.45)
-	if length < 12.0:
-		ramp = length * 0.45
-	var rise := minf(rise_want, ramp * RAMP_SLOPE)
+	var rise := deck_rise(tags)
+	var ramp := minf(rise / RAMP_SLOPE, length * 0.45)
+	if length < 20.0:
+		rise = 0.05
+		ramp = 0.0
 	var dense := subdivide(pts, MAX_BRIDGE_SEG, true)
 	var out := PackedVector3Array()
 	var dist := 0.0
@@ -134,12 +282,36 @@ static func bridge_profile(pts: PackedVector3Array, tags: Dictionary) -> Diction
 		if i > 0:
 			dist += Vector2(dense[i].x - dense[i - 1].x, dense[i].z - dense[i - 1].z).length()
 		var p := dense[i]
-		var base := ground_y(p.x, p.z)
-		var up := smoothstep(0.0, ramp, dist)
-		var down := smoothstep(0.0, ramp, length - dist)
-		p.y = base + rise * minf(up, down)
+		var h := rise if ramp <= 0.0 else rise * minf(smoothstep(0.0, ramp, dist), smoothstep(0.0, ramp, length - dist))
+		p.y = ground_y(p.x, p.z) + h
 		out.append(p)
 	return {"pts": out, "ramp": ramp, "rise": rise, "length": length, "deck_from": ramp, "deck_to": length - ramp}
+
+static func _polyline_length(pts: PackedVector3Array) -> float:
+	var length := 0.0
+	for i in range(pts.size() - 1):
+		length += Vector2(pts[i + 1].x - pts[i].x, pts[i + 1].z - pts[i].z).length()
+	return length
+
+static func _bridge_node_key(p: Vector3) -> String:
+	return "%d_%d" % [int(round(p.x * 2.0)), int(round(p.z * 2.0))]
+
+static func _point_segment_distance(p: Vector3, a: Vector3, b: Vector3) -> float:
+	var ab := Vector2(b.x - a.x, b.z - a.z)
+	var ap := Vector2(p.x - a.x, p.z - a.z)
+	var t := clampf(ap.dot(ab) / maxf(ab.length_squared(), 0.0001), 0.0, 1.0)
+	return ap.distance_to(ab * t + Vector2(a.x, a.z))
+
+static func _point_over_ground_road(p: Vector3, ground_segments: Array, extra: float) -> bool:
+	for seg in ground_segments:
+		var a: Vector3 = seg["a"]
+		var b: Vector3 = seg["b"]
+		if _point_segment_distance(p, a, b) <= float(seg["half"]) + extra:
+			return true
+	return false
+
+static func _node_over_ground_road(p: Vector3, ground_segments: Array, extra: float) -> bool:
+	return _point_over_ground_road(p, ground_segments, extra)
 static func profile_height_at(profile: Dictionary, x: float, z: float) -> float:
 	return float(profile.get("rise", 0.0))
 const BUS_HALF_W := 1.25
