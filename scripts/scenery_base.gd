@@ -1,6 +1,7 @@
 extends Node3D
 const BASE_URL := "https://supansarker2007.github.io/BD-BUS/map-data/"
 const CACHE_DIR := "user://map_cache"
+const OFFLINE_DIR := "res://data/offline_map"
 const SCENERY_RADIUS := 330.0
 const LABEL_RADIUS := 140.0
 const MAX_LABELS := 18
@@ -105,16 +106,18 @@ func on_tiles_changed(keys: Array) -> void:
 		var rec := {"got_land": false, "got_poi": false, "land": null, "poi": null}
 		_scenery[key] = rec
 		var idx: int = _scenery.size()
-		_enqueue(BASE_URL + "landcover/" + key + ".json.gz", CACHE_DIR + "/landcover/" + key + ".json.gz", _on_land.bind(key, rec))
-		_enqueue(BASE_URL + "poi/" + key + ".json.gz", CACHE_DIR + "/poi/" + key + ".json.gz", _on_poi.bind(key, rec))
-func _enqueue(url: String, cache_path: String, cb: Callable) -> void:
-	_queue.append({"url": url, "cache": cache_path, "cb": cb})
+		_enqueue(BASE_URL + "landcover/" + key + ".json.gz", CACHE_DIR + "/landcover/" + key + ".json.gz", _on_land.bind(key, rec), OFFLINE_DIR + "/landcover/" + key + ".json.gz")
+		_enqueue(BASE_URL + "poi/" + key + ".json.gz", CACHE_DIR + "/poi/" + key + ".json.gz", _on_poi.bind(key, rec), OFFLINE_DIR + "/poi/" + key + ".json.gz")
+func _enqueue(url: String, cache_path: String, cb: Callable, bundled_path: String = "") -> void:
+	_queue.append({"url": url, "cache": cache_path, "bundled": bundled_path, "cb": cb})
 func _pump() -> void:
 	while _active < MAX_ACTIVE and not _queue.is_empty():
 		var item: Dictionary = _queue.pop_front()
 		var text := ""
 		if FileAccess.file_exists(item["cache"]):
 			text = _gunzip(FileAccess.get_file_as_bytes(item["cache"]))
+		if text == "" and str(item.get("bundled", "")) != "" and FileAccess.file_exists(str(item["bundled"])):
+			text = _gunzip(FileAccess.get_file_as_bytes(str(item["bundled"])))
 		if text != "":
 			var cb: Callable = item["cb"]
 			cb.call(text)
