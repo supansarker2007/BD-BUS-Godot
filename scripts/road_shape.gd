@@ -227,8 +227,9 @@ static func bridge_profiles(features: Array) -> Dictionary:
 			total_len += float(edge["length"])
 			rise_want = maxf(rise_want, deck_rise(edge["tags"]))
 			var raw: PackedVector3Array = edge["raw"]
-			for pi in range(0, raw.size(), 2):
-				if _point_over_ground_road(raw[pi], ground_grid, 4.0):
+			var clearance_samples := subdivide(raw, 8.0, true)
+			for sample in clearance_samples:
+				if _point_over_ground_road(sample, ground_grid, 4.0):
 					over_ground = true
 					break
 		if over_ground:
