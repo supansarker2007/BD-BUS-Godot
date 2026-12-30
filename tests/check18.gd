@@ -25,7 +25,7 @@ func _load_tile(key: String) -> Array:
 			if local_data is Array and not local_data.is_empty():
 				return local_data
 	var req := HTTPRequest.new()
-	req.timeout = 12.0
+	req.timeout = 30.0
 	get_root().add_child(req)
 	var err := req.request("https://supansarker2007.github.io/BD-BUS/map-data/%s.json.gz" % key)
 	if err != OK:
@@ -56,7 +56,7 @@ func _ground_segments(features: Array) -> Array:
 		var tags = feature.get("tags", {})
 		if not (tags is Dictionary) or RoadShape.is_bridge(tags):
 			continue
-		if not TileBuilder.ROAD_CLASSES.has(str(tags.get("highway", ""))):
+		if not RoadShape.is_ground_profile_road(tags):
 			continue
 		var pts := RoadShape.ground_pts(feature.get("geometry", []))
 		var half := Geo.road_width(tags) * 0.5
@@ -121,7 +121,6 @@ func _check_border_pair(key_a: String, key_b: String) -> void:
 					if not bool(info.get("on", false)) or not bool(info.get("bridge", false)):
 						heights_ok = false
 	check(shared > 0 and heights_ok, "%s + %s border decks agree within 0.1 m and road lookup works on both sides (%d matches)" % [key_a, key_b, shared])
-	road_index.free()
 
 func _ground_endpoints(features: Array) -> Array:
 	var out: Array = []
@@ -131,7 +130,7 @@ func _ground_endpoints(features: Array) -> Array:
 			continue
 		var tags = feature.get("tags", {})
 		var geom: Array = feature.get("geometry", [])
-		if not (tags is Dictionary) or RoadShape.is_bridge(tags) or not TileBuilder.ROAD_CLASSES.has(str(tags.get("highway", ""))) or geom.size() < 2:
+		if not (tags is Dictionary) or RoadShape.is_bridge(tags) or not RoadShape.is_ground_profile_road(tags) or geom.size() < 2:
 			continue
 		var pts := RoadShape.ground_pts(geom)
 		if pts.size() >= 2:
