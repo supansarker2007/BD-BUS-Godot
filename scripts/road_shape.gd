@@ -194,31 +194,11 @@ static func bridge_profiles(features: Array) -> Dictionary:
 			for node in [str(edge["a"]), str(edge["b"])]:
 				if adjacency[node].size() == 1 and not terminals.has(node):
 					terminals.append(node)
-		var ramp_starts: Array = []
+		var ramp_candidates: Array = []
 		for node in terminals:
 			var p: Vector3 = node_positions[node]
 			if not _node_over_ground_road(p, ground_grid, 3.0):
-				ramp_starts.append(node)
-		var dist_to_ramp: Dictionary = {}
-		for node in ramp_starts:
-			dist_to_ramp[node] = 0.0
-		# Dijkstra on the endpoint graph; components are small and tile-local.
-		var pending: Array = ramp_starts.duplicate()
-		while not pending.is_empty():
-			var best_i := 0
-			for i in range(1, pending.size()):
-				if float(dist_to_ramp[pending[i]]) < float(dist_to_ramp[pending[best_i]]):
-					best_i = i
-			var node: String = str(pending.pop_at(best_i))
-			var base_dist: float = float(dist_to_ramp[node])
-			for edge_id in adjacency.get(node, []):
-				var edge: Dictionary = records[edge_id]
-				var other: String = str(edge["b"]) if str(edge["a"]) == node else str(edge["a"])
-				var candidate := base_dist + float(edge["length"])
-				if not dist_to_ramp.has(other) or candidate < float(dist_to_ramp[other]):
-					dist_to_ramp[other] = candidate
-					if not pending.has(other):
-						pending.append(other)
+				ramp_candidates.append(node)
 		var total_len := 0.0
 		var rise_want := 0.0
 		var over_ground := false
@@ -238,6 +218,28 @@ static func bridge_profiles(features: Array) -> Dictionary:
 		var short_culvert := total_len < 20.0 and not over_ground
 		if short_culvert:
 			rise_want = 0.05
+		var ramp_starts: Array = []
+		var ramp_length := rise_want / RAMP_SLOPE if rise_want > 0.1 else 0.0
+		for candidate_node in ramp_candidates:
+			var candidate_dist := _bridge_graph_distances({str(candidate_node): 0.0}, adjacency, records)
+			var nearest_ground := INF
+			if over_ground:
+				for edge_id in component:
+					var edge: Dictionary = records[edge_id]
+					var raw: PackedVector3Array = edge["raw"]
+					var dense_check := subdivide(raw, 8.0, true)
+					var local_check := 0.0
+					for sample_i in dense_check.size():
+						if sample_i > 0:
+							local_check += Vector2(dense_check[sample_i].x - dense_check[sample_i - 1].x, dense_check[sample_i].z - dense_check[sample_i - 1].z).length()
+						if _point_over_ground_road(dense_check[sample_i], ground_grid, 4.0):
+							var da_ground: float = float(candidate_dist.get(str(edge["a"]), INF))
+							var db_ground: float = float(candidate_dist.get(str(edge["b"]), INF))
+							var source_distance := minf(da_ground + local_check, db_ground + float(edge["length"]) - local_check)
+							nearest_ground = minf(nearest_ground, source_distance)
+			if not over_ground or nearest_ground >= ramp_length:
+				ramp_starts.append(candidate_node)
+		var dist_to_ramp := _bridge_graph_distances(_zero_node_distances(ramp_starts), adjacency, records)
 		var max_distance := 0.0
 		for node in dist_to_ramp:
 			max_distance = maxf(max_distance, float(dist_to_ramp[node]))
@@ -285,6 +287,32 @@ static func bridge_profiles(features: Array) -> Dictionary:
 				"ramp_start_a": ramp_starts.has(a_key), "ramp_start_b": ramp_starts.has(b_key),
 			}
 	return result
+
+static func _zero_node_distances(nodes: Array) -> Dictionary:
+	var out: Dictionary = {}
+	for node in nodes:
+		out[str(node)] = 0.0
+	return out
+
+static func _bridge_graph_distances(starts: Dictionary, adjacency: Dictionary, records: Dictionary) -> Dictionary:
+	var distances: Dictionary = starts.duplicate()
+	var pending: Array = distances.keys()
+	while not pending.is_empty():
+		var best_i := 0
+		for i in range(1, pending.size()):
+			if float(distances[pending[i]]) < float(distances[pending[best_i]]):
+				best_i = i
+		var node: String = str(pending.pop_at(best_i))
+		var base_dist: float = float(distances[node])
+		for edge_id in adjacency.get(node, []):
+			var edge: Dictionary = records[edge_id]
+			var other: String = str(edge["b"]) if str(edge["a"]) == node else str(edge["a"])
+			var candidate := base_dist + float(edge["length"])
+			if not distances.has(other) or candidate < float(distances[other]):
+				distances[other] = candidate
+				if not pending.has(other):
+					pending.append(other)
+	return distances
 
 static func bridge_profile(pts: PackedVector3Array, tags: Dictionary) -> Dictionary:
 	var feature := {"tags": tags, "geometry": []}
