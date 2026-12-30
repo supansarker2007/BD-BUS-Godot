@@ -1,6 +1,13 @@
 # BD BUS — next tasks
 
-Notes for ChatGPT: state after v0.16.1 (bus models, interior, driver view, arcade speed tuning). Each item needs a phone check.
+## Done in v0.16.3 (offline map bundle)
+- Android CI downloads the complete real OSM map-data set before Godot import/export: all road tiles, every multipart building file, landcover tiles, POI tiles and the manifest. Downloads are parallel and category counts are checked against the manifest; incomplete data fails the build. The generated `data/offline_map/` directory is ignored by git.
+- Road, scenery and route POI loaders use existing `user://map_cache` first, then bundled `res://data/offline_map/` gzip files, and only request the existing online URL when neither local copy exists. The manifest loads from cache, then the bundled manifest, then online.
+- Added `tests/check20.gd` for a real bundled Dhaka road tile and offline manifest. CI runs checks 13–20 and retains the existing 16 KB Android page-alignment checks and export settings.
+- Project and Android export versions are 0.16.3 (version-code floor 134). Push builds publish signed debug and release APKs under `v0.16.3`; CI reports APK sizes and rejects any APK at or above 2 GiB.
+
+
+Notes for ChatGPT: state after v0.16.2 (bus models, interior, driver view, arcade speed tuning). Each item needs a phone check.
 
 ## Done in v0.16.2
 - Bridge landing ramps: bridge-chain terminals sharing a ground-road endpoint, or within 1.5 m of one, are treated as at-grade landings. The joining ground-road ways are excluded from the local underpass/clearance test so the landing can descend, while unrelated ground roads passing under the bridge still retain at least 5.5 m clearance.
