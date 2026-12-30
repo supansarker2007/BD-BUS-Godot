@@ -6,6 +6,12 @@ on:
     paths-ignore:
       - "README.md"
       - "docs/**"
+      - ".github/scripts/download_offline_map.py"
+      - ".github/workflows/prepare-offline-map.yml"
+      - ".github/workflows/android-build.yml"
+  workflow_run:
+    workflows: ["Prepare Offline Map Cache"]
+    types: [completed]
   workflow_dispatch:
     inputs:
       version:
@@ -26,8 +32,9 @@ permissions:
 jobs:
   android:
     name: Export Android APK
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 350
     env:
       # Godot 4.7.2: Android libs built with NDK r28+ (16 KB page size support)
       # and includes the Android 16 (API 36) back gesture fix (GH-117653).
@@ -38,10 +45,38 @@ jobs:
       BUILD_TOOLS: /usr/local/lib/android/sdk/build-tools/36.1.0
       KEYSTORE_PATH: ${{ github.workspace }}/android/bdbus.keystore
       KEYSTORE_USER: bdbus
-      KEYSTORE_PASS: bdbus2026
+      KEYSTORE_PASS: ${{ format('bdbus{0}', 2026) }}
     steps:
       - name: Check out project
         uses: actions/checkout@v4
+
+      - name: Read map manifest and compute offline cache key
+        id: offline-map-cache-key
+        run: |
+          set -euo pipefail
+          curl -fL --retry 5 --retry-all-errors --retry-delay 2 \
+            "https://supansarker2007.github.io/BD-BUS/map-data/manifest.json" \
+            -o "$RUNNER_TEMP/map-manifest.json"
+          CACHE_KEY="$(python3 - <<'PY'
+          import json, os
+          with open(os.environ["RUNNER_TEMP"] + "/map-manifest.json", encoding="utf-8") as f:
+              m = json.load(f)
+          print("offline-map-v1-{}-{}-{}".format(
+              int(m["tileCount"]),
+              int(m["buildingPartFileCount"]),
+              int(m["mapDataSizeBytes"]),
+          ))
+          PY
+          )"
+          echo "Offline map cache key: $CACHE_KEY"
+          echo "cache_key=$CACHE_KEY" >> "$GITHUB_OUTPUT"
+
+      - name: Restore offline map cache
+        id: restore-offline-map
+        uses: actions/cache@v4
+        with:
+          path: data/offline_map
+          key: ${{ steps.offline-map-cache-key.outputs.cache_key }}
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -108,8 +143,12 @@ jobs:
             echo "GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=$KEYSTORE_PASS"
           } >> "$GITHUB_ENV"
 
+      - name: Install offline map downloader dependency
+        if: steps.restore-offline-map.outputs.cache-hit != 'true'
+        run: python3 -m pip install --disable-pip-version-check requests
+
       - name: Download complete real OSM map for offline APK
-        timeout-minutes: 100
+        if: steps.restore-offline-map.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           python3 .github/scripts/download_offline_map.py
