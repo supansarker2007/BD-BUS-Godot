@@ -11,7 +11,7 @@ on:
       version:
         description: "Version name for this APK (for example 0.16.0)"
         required: false
-        default: "0.16.0"
+        default: "0.16.1"
       build_type:
         description: "Build type"
         type: choice
@@ -123,14 +123,14 @@ jobs:
 
       - name: Apply version and export APK
         env:
-          INPUT_VERSION: ${{ github.event.inputs.version || '0.16.0' }}
+          INPUT_VERSION: ${{ github.event.inputs.version || '0.16.1' }}
           INPUT_BUILD_TYPE: ${{ github.event.inputs.build_type || 'debug' }}
         run: |
           set -euo pipefail
           VERSION="${INPUT_VERSION#v}"
-          # Version code: run number, but never below 124 (v0.16.0 uses 124+).
+          # Version code: run number, but never below 132 (v0.16.1 requires a code above 131).
           CODE="$GITHUB_RUN_NUMBER"
-          if [ "$CODE" -lt 124 ]; then CODE=124; fi
+          if [ "$CODE" -lt 132 ]; then CODE=132; fi
           bash .github/scripts/build_apk.sh "$VERSION" "$CODE"
 
       - name: Upload APK artifact
@@ -151,7 +151,13 @@ jobs:
 
             Engine: Godot 4.7.2-stable. Android libs are 16 KB page aligned (checked at build time).
 
-            New in v0.16.0 (buses, interior and speed feel):
+            New in v0.16.1 (arcade bus speed tuning):
+            - AC premium coaches have distinct top-speed caps of 220+ km/h; quality non-AC company buses 180+ km/h; local/city buses 140+ km/h.
+            - AC and premium buses receive stronger torque and faster acceleration; six forward gears and reverse are retained.
+            - Physics integration applies a hard forward-speed limiter to prevent downhill gravity exceeding the configured cap.
+            - Regression tests verify all 16 distinct speed caps, class minimums, torque thresholds and limiter presence; CI runs check13–check16.
+
+            Previous v0.16.0 improvements (buses, interior and speed feel):
             - Bus body shape, all 16 buses: shaped coach body with tall flat glass side panels, slight tumblehome, raked windscreen, curved roof, front and rear bumpers, wheel arches cut into the lower body, side skirts and a visible chassis gap. Details: destination board, wipers, two headlights per side, tail lights, side markers, mirrors on arms, door seams, fuel cap, luggage bay panels, roof AC unit, roof rack, exhaust.
             - Glass is truly transparent, so seats and passengers show through from outside.
             - Each bus keeps its own folder with its own model script (look.gd) and its own design file (design.gd: livery colours with source notes, stripe pattern, logo, bumper colour, body style).
