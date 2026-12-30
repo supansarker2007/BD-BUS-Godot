@@ -206,6 +206,7 @@ static func bridge_profiles(features: Array, context_features: Array = []) -> Di
 		var ramp_candidates: Array = []
 		var landing_nodes: Dictionary = {}
 		var landing_ground_ids: Dictionary = {}
+		var landing_positions: Array = []
 		for node in terminals:
 			var p: Vector3 = node_positions[node]
 			var is_landing := false
@@ -215,6 +216,8 @@ static func bridge_profiles(features: Array, context_features: Array = []) -> Di
 					is_landing = true
 					landing_ground_ids[int(ground_end["feature"])] = true
 			landing_nodes[node] = is_landing
+			if is_landing:
+				landing_positions.append(p)
 			# A bridge terminal that physically joins a ground-road endpoint
 			# must ramp down to that road, even when the road overlaps the end.
 			if is_landing or not _node_over_ground_road(p, ground_grid, 3.0):
@@ -229,7 +232,7 @@ static func bridge_profiles(features: Array, context_features: Array = []) -> Di
 			var raw: PackedVector3Array = edge["raw"]
 			var clearance_samples := subdivide(raw, 8.0, true)
 			for sample in clearance_samples:
-				if _point_over_ground_road_except(sample, ground_grid, 4.0, landing_ground_ids):
+				if _point_over_ground_road_except(sample, ground_grid, 4.0, landing_ground_ids, landing_positions):
 					over_ground = true
 					break
 		if over_ground:
@@ -255,7 +258,7 @@ static func bridge_profiles(features: Array, context_features: Array = []) -> Di
 					for sample_i in dense_check.size():
 						if sample_i > 0:
 							local_check += Vector2(dense_check[sample_i].x - dense_check[sample_i - 1].x, dense_check[sample_i].z - dense_check[sample_i - 1].z).length()
-						if _point_over_ground_road_except(dense_check[sample_i], ground_grid, 4.0, landing_ground_ids):
+						if _point_over_ground_road_except(dense_check[sample_i], ground_grid, 4.0, landing_ground_ids, landing_positions):
 							var da_ground: float = float(candidate_dist.get(str(edge["a"]), INF))
 							var db_ground: float = float(candidate_dist.get(str(edge["b"]), INF))
 							var source_distance := minf(da_ground + local_check, db_ground + float(edge["length"]) - local_check)
@@ -390,11 +393,20 @@ static func _point_over_ground_road(p: Vector3, ground_grid: Dictionary, extra: 
 			return true
 	return false
 
-static func _point_over_ground_road_except(p: Vector3, ground_grid: Dictionary, extra: float, excluded_features: Dictionary) -> bool:
+static func _point_over_ground_road_except(p: Vector3, ground_grid: Dictionary, extra: float, excluded_features: Dictionary, landing_positions: Array = []) -> bool:
 	var cell := Vector2i(int(floor(p.x / 64.0)), int(floor(p.z / 64.0)))
 	for seg in ground_grid.get(cell, []):
 		if excluded_features.has(int(seg.get("feature", -1))):
-			continue
+			var near_landing := false
+			for landing in landing_positions:
+				var lp: Vector3 = landing
+				if Vector2(p.x - lp.x, p.z - lp.z).length() <= 10.0:
+					near_landing = true
+					break
+			# Ignore only the terminal approach around the joining node. If the
+			# same ground road continues under the middle of the span, it counts.
+			if near_landing:
+				continue
 		var a: Vector3 = seg["a"]
 		var b: Vector3 = seg["b"]
 		if _point_segment_distance(p, a, b) <= float(seg["half"]) + extra:
