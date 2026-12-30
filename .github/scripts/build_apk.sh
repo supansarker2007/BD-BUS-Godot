@@ -91,7 +91,7 @@ done
 for apk in build/*.apk; do
   APK_BYTES="$(stat -c%s "$apk")"
   echo "APK_SIZE_BYTES $apk $APK_BYTES"
-  test "$APK_BYTES" -lt 2147483648 || { echo "::error title=APK exceeds GitHub release asset limit::${apk} is ${APK_BYTES} bytes (limit 2 GiB)"; exit 1; }
+  test "$APK_BYTES" -lt 2000000000 || { echo "::error title=APK exceeds GitHub release asset limit::${apk} is ${APK_BYTES} bytes (limit 2 GB)"; exit 1; }
   echo "--- 16 KB check: $apk ---"
   # 1. Every arm64-v8a .so inside the APK must have ELF PT_LOAD p_align
   #    of at least 0x4000 (16 KB) and a multiple of 16 KB.
