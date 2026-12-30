@@ -76,8 +76,8 @@ func _run() -> void:
 	var endpoint_ok := ep.size() == 1
 	if endpoint_ok:
 		var epts: PackedVector3Array = ep[0]["pts"]
-		endpoint_ok = not bool(ep[0]["ramp_start_a"]) and epts[0].y - RoadShape.ground_y(400.0, 0.0) >= 5.5
-	check(endpoint_ok, "a ground road passing under a bridge terminal does not become a false landing")
+		endpoint_ok = bool(ep[0]["ramp_start_a"]) and epts[0].y - RoadShape.ground_y(400.0, 0.0) < 0.9
+	check(endpoint_ok, "an unconnected bridge terminal over a ground road still ramps to grade")
 
 	var landing := [
 		_road([[600.0, 0.0], [700.0, 0.0]], {"highway": "primary", "bridge": "yes", "layer": "1"}),
