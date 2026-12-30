@@ -108,16 +108,17 @@ func on_tiles_changed(keys: Array) -> void:
 		var idx: int = _scenery.size()
 		_enqueue(BASE_URL + "landcover/" + key + ".json.gz", CACHE_DIR + "/landcover/" + key + ".json.gz", _on_land.bind(key, rec), OFFLINE_DIR + "/landcover/" + key + ".json.gz")
 		_enqueue(BASE_URL + "poi/" + key + ".json.gz", CACHE_DIR + "/poi/" + key + ".json.gz", _on_poi.bind(key, rec), OFFLINE_DIR + "/poi/" + key + ".json.gz")
+	_pump()
 func _enqueue(url: String, cache_path: String, cb: Callable, bundled_path: String = "") -> void:
 	_queue.append({"url": url, "cache": cache_path, "bundled": bundled_path, "cb": cb})
 func _pump() -> void:
 	while _active < MAX_ACTIVE and not _queue.is_empty():
 		var item: Dictionary = _queue.pop_front()
 		var text := ""
-		if FileAccess.file_exists(item["cache"]):
-			text = _gunzip(FileAccess.get_file_as_bytes(item["cache"]))
-		if text == "" and str(item.get("bundled", "")) != "" and FileAccess.file_exists(str(item["bundled"])):
+		if str(item.get("bundled", "")) != "" and FileAccess.file_exists(str(item["bundled"])):
 			text = _gunzip(FileAccess.get_file_as_bytes(str(item["bundled"])))
+		if text == "" and FileAccess.file_exists(item["cache"]):
+			text = _gunzip(FileAccess.get_file_as_bytes(item["cache"]))
 		if text != "":
 			var cb: Callable = item["cb"]
 			cb.call(text)
