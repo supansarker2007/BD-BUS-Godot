@@ -218,7 +218,7 @@ func _run() -> void:
 				if int(bridge_endpoint_counts.get(nk, 0)) > 1:
 					continue
 				var ll := Geo.world_to_lat_lon(ep)
-				var tile_parts := key.split("_")
+				var tile_parts: PackedStringArray = key.split("_")
 				var south := float(int(tile_parts[0])) * 0.05
 				var west := float(int(tile_parts[1])) * 0.05
 				var on_border := absf(ll.x - south) < 0.00002 or absf(ll.x - (south + 0.05)) < 0.00002 or absf(ll.y - west) < 0.00002 or absf(ll.y - (west + 0.05)) < 0.00002
