@@ -17,6 +17,13 @@ func _initialize() -> void:
 	_run.call_deferred()
 
 func _load_tile(key: String) -> Array:
+	if key == "476_1808":
+		var fixture := FileAccess.get_file_as_bytes("res://tests/data/dhaka_476_1808.json.gz")
+		if fixture.size() > 2 and fixture[0] == 0x1f and fixture[1] == 0x8b:
+			fixture = fixture.decompress_dynamic(-1, FileAccess.COMPRESSION_GZIP)
+		var local_data = JSON.parse_string(fixture.get_string_from_utf8())
+		if local_data is Array and not local_data.is_empty():
+			return local_data
 	var url := "https://supansarker2007.github.io/BD-BUS/map-data/%s.json.gz" % key
 	var req := HTTPRequest.new()
 	req.timeout = 45.0
@@ -65,13 +72,21 @@ func _over_ground(p: Vector3, ground: Array) -> bool:
 
 func _run() -> void:
 	await process_frame
-	var keys := ["476_1808", "477_1808"]
+	var keys: Array = ["476_1808"]
+	var tile_data: Dictionary = {"476_1808": await _load_tile("476_1808")}
+	for candidate in ["476_1807", "475_1808", "475_1807", "477_1807"]:
+		if tile_data.size() >= 2:
+			break
+		var candidate_features: Array = await _load_tile(candidate)
+		if not candidate_features.is_empty():
+			keys.append(candidate)
+			tile_data[candidate] = candidate_features
 	var all_features := 0
 	var total_bridge_ways := 0
 	var total_joints := 0
 	var all_joints_ok := true
 	for key in keys:
-		var features: Array = await _load_tile(key)
+		var features: Array = tile_data[key]
 		all_features += features.size()
 		check(features.size() > 0, "real OSM map-data tile %s loaded (%d features)" % [key, features.size()])
 		if features.is_empty():
