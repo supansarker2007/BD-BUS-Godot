@@ -116,13 +116,19 @@ static func ground_road(geometry: Array) -> PackedVector3Array:
 ## Builds one shared elevation profile for each connected component of bridge ways.
 ## OSM often splits a single flyover into many ways; endpoints are joined within
 ## 0.5 m so only the true ends of the complete chain can ramp.
-static func bridge_profiles(features: Array) -> Dictionary:
+static func bridge_profiles(features: Array, context_features: Array = []) -> Dictionary:
+	# Profiles are calculated over the tile plus its loaded neighbours. Only
+	# return records for this tile, preserving its original feature indices.
+	var own_offset := context_features.size()
+	var combined: Array = context_features.duplicate()
+	combined.append_array(features)
 	var records: Dictionary = {}
 	var adjacency: Dictionary = {}
 	var node_positions: Dictionary = {}
 	var ground_segments: Array = []
-	for fi in features.size():
-		var feature = features[fi]
+	var ground_endpoints: Array = []
+	for fi in combined.size():
+		var feature = combined[fi]
 		if not (feature is Dictionary):
 			continue
 		var tags = feature.get("tags", {})
@@ -152,8 +158,11 @@ static func bridge_profiles(features: Array) -> Dictionary:
 		elif str(tags.get("highway", "")) in ["motorway", "trunk", "primary", "secondary", "tertiary", "motorway_link", "trunk_link", "primary_link", "secondary_link", "tertiary_link", "unclassified", "residential", "living_street", "service", "road", "track", "construction"]:
 			var pts := ground_pts(geometry)
 			var half := Geo.road_width(tags) * 0.5
+			if pts.size() >= 2:
+				ground_endpoints.append({"p": pts[0], "feature": fi})
+				ground_endpoints.append({"p": pts[pts.size() - 1], "feature": fi})
 			for i in range(pts.size() - 1):
-				ground_segments.append({"a": pts[i], "b": pts[i + 1], "half": half})
+				ground_segments.append({"a": pts[i], "b": pts[i + 1], "half": half, "feature": fi})
 	# Spatially bucket ground segments so bridge overlap checks stay local
 	# instead of scanning every road segment for every bridge sample.
 	var ground_grid: Dictionary = {}
@@ -195,9 +204,20 @@ static func bridge_profiles(features: Array) -> Dictionary:
 				if adjacency[node].size() == 1 and not terminals.has(node):
 					terminals.append(node)
 		var ramp_candidates: Array = []
+		var landing_nodes: Dictionary = {}
+		var landing_ground_ids: Dictionary = {}
 		for node in terminals:
 			var p: Vector3 = node_positions[node]
-			if not _node_over_ground_road(p, ground_grid, 3.0):
+			var is_landing := false
+			for ground_end in ground_endpoints:
+				var gp: Vector3 = ground_end["p"]
+				if Vector2(p.x - gp.x, p.z - gp.z).length() <= 1.5:
+					is_landing = true
+					landing_ground_ids[int(ground_end["feature"])] = true
+			landing_nodes[node] = is_landing
+			# A bridge terminal that physically joins a ground-road endpoint
+			# must ramp down to that road, even when the road overlaps the end.
+			if is_landing or not _node_over_ground_road(p, ground_grid, 3.0):
 				ramp_candidates.append(node)
 		var total_len := 0.0
 		var rise_want := 0.0
@@ -209,7 +229,7 @@ static func bridge_profiles(features: Array) -> Dictionary:
 			var raw: PackedVector3Array = edge["raw"]
 			var clearance_samples := subdivide(raw, 8.0, true)
 			for sample in clearance_samples:
-				if _point_over_ground_road(sample, ground_grid, 4.0):
+				if _point_over_ground_road_except(sample, ground_grid, 4.0, landing_ground_ids):
 					over_ground = true
 					break
 		if over_ground:
@@ -223,6 +243,9 @@ static func bridge_profiles(features: Array) -> Dictionary:
 		for candidate_node in ramp_candidates:
 			var candidate_dist := _bridge_graph_distances({str(candidate_node): 0.0}, adjacency, records)
 			var nearest_ground := INF
+			if bool(landing_nodes.get(str(candidate_node), false)):
+				ramp_starts.append(candidate_node)
+				continue
 			if over_ground:
 				for edge_id in component:
 					var edge: Dictionary = records[edge_id]
@@ -232,7 +255,7 @@ static func bridge_profiles(features: Array) -> Dictionary:
 					for sample_i in dense_check.size():
 						if sample_i > 0:
 							local_check += Vector2(dense_check[sample_i].x - dense_check[sample_i - 1].x, dense_check[sample_i].z - dense_check[sample_i - 1].z).length()
-						if _point_over_ground_road(dense_check[sample_i], ground_grid, 4.0):
+						if _point_over_ground_road_except(dense_check[sample_i], ground_grid, 4.0, landing_ground_ids):
 							var da_ground: float = float(candidate_dist.get(str(edge["a"]), INF))
 							var db_ground: float = float(candidate_dist.get(str(edge["b"]), INF))
 							var source_distance := minf(da_ground + local_check, db_ground + float(edge["length"]) - local_check)
@@ -286,7 +309,11 @@ static func bridge_profiles(features: Array) -> Dictionary:
 				"chain_length": total_len, "over_ground": over_ground,
 				"ramp_start_a": ramp_starts.has(a_key), "ramp_start_b": ramp_starts.has(b_key),
 			}
-	return result
+	var own_result: Dictionary = {}
+	for edge_id in result:
+		if int(edge_id) >= own_offset and int(edge_id) < own_offset + features.size():
+			own_result[int(edge_id) - own_offset] = result[edge_id]
+	return own_result
 
 static func _zero_node_distances(nodes: Array) -> Dictionary:
 	var out: Dictionary = {}
@@ -357,6 +384,17 @@ static func _point_segment_distance(p: Vector3, a: Vector3, b: Vector3) -> float
 static func _point_over_ground_road(p: Vector3, ground_grid: Dictionary, extra: float) -> bool:
 	var cell := Vector2i(int(floor(p.x / 64.0)), int(floor(p.z / 64.0)))
 	for seg in ground_grid.get(cell, []):
+		var a: Vector3 = seg["a"]
+		var b: Vector3 = seg["b"]
+		if _point_segment_distance(p, a, b) <= float(seg["half"]) + extra:
+			return true
+	return false
+
+static func _point_over_ground_road_except(p: Vector3, ground_grid: Dictionary, extra: float, excluded_features: Dictionary) -> bool:
+	var cell := Vector2i(int(floor(p.x / 64.0)), int(floor(p.z / 64.0)))
+	for seg in ground_grid.get(cell, []):
+		if excluded_features.has(int(seg.get("feature", -1))):
+			continue
 		var a: Vector3 = seg["a"]
 		var b: Vector3 = seg["b"]
 		if _point_segment_distance(p, a, b) <= float(seg["half"]) + extra:
