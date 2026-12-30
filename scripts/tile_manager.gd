@@ -26,6 +26,7 @@ var failed_tiles: Dictionary = {}
 
 # Counters for tests and the status line.
 var net_downloads := 0
+var net_requests := 0
 var offline_hits := 0
 var manifest_net_requests := 0
 var cache_hits := 0
@@ -151,6 +152,7 @@ func _pump() -> void:
 		req.use_threads = false
 		add_child(req)
 		req.request_completed.connect(_on_tile_done.bind(key, req, item))
+		net_requests += 1
 		var err := req.request(BASE_URL + key + ".json.gz")
 		if err != OK:
 			_active -= 1
