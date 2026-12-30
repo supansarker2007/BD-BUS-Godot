@@ -19,6 +19,8 @@ Notes for ChatGPT: state after v0.16.1 (bus models, interior, driver view, arcad
 - Speed feel: HUD km/h already equals real road speed (on-road test in check16: measured/ HUD ratio ~1.00). Cause of the fast feel was the camera FOV: vertical 68 is ~101-112 degrees horizontal on phones. Views now use horizontal FOV (`KEEP_WIDTH`): chase 68, far chase 58, top 55, driver 102. Bus gear table now uses `VehiclePhysics.gear_ratios()` and `KMH_PER_MS`/`WHEEL_RADIUS` constants.
 - Tests: new `tests/check16.gd` (28 checks: models, glass, interior, driver view, LOD, wheel radius, gear table, on-road speed).
 
+- Release metadata: Android export preset and project version are `0.16.1`; version code floor is 132. Push builds publish both signed debug and release APKs under the `v0.16.1` GitHub release tag.
+
 ## Still open
 - Livery colours need a photo check on a phone (web search was down on 2026-12-29). Some operators may need different shades, stripe layout or logo text.
 - Phone check of the new bus bodies: wheel arch fit, glass transparency, mirror view and driver view framing, frame rate with 25 NPCs (Snapdragon 6 Gen 3).
