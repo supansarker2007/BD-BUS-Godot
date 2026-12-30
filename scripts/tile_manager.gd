@@ -12,6 +12,7 @@ signal tile_failed(key: String)
 const BASE_URL := "https://supansarker2007.github.io/BD-BUS/map-data/"
 const CACHE_DIR := "user://map_cache"
 const FALLBACK_DIR := "res://assets/fallback"
+const OFFLINE_DIR := "res://data/offline_map"
 const MAX_ACTIVE_REQUESTS := 4
 const MAX_CACHED_FILES := 160
 const MANIFEST_TIMEOUT := 12.0
@@ -25,6 +26,7 @@ var failed_tiles: Dictionary = {}
 
 # Counters for tests and the status line.
 var net_downloads := 0
+var offline_hits := 0
 var cache_hits := 0
 var fallback_uses := 0
 var net_failures := 0
@@ -48,6 +50,12 @@ func start() -> void:
 		var parsed = JSON.parse_string(FileAccess.get_file_as_string(cache_path))
 		if parsed is Dictionary and parsed.has("tileDegrees"):
 			_apply_manifest(parsed)
+			return
+	var bundled_manifest := OFFLINE_DIR + "/manifest.json"
+	if FileAccess.file_exists(bundled_manifest):
+		var bundled = JSON.parse_string(FileAccess.get_file_as_string(bundled_manifest))
+		if bundled is Dictionary and bundled.has("tileDegrees"):
+			_apply_manifest(bundled)
 			return
 	_request_manifest()
 
@@ -118,6 +126,13 @@ func request_tile(key: String) -> void:
 		if text != "":
 			cache_hits += 1
 			_deliver(key, text, false)
+			return
+	var bundled_path := OFFLINE_DIR + "/tiles/" + key + ".json.gz"
+	if FileAccess.file_exists(bundled_path):
+		var bundled_text := _gunzip(FileAccess.get_file_as_bytes(bundled_path))
+		if bundled_text != "":
+			offline_hits += 1
+			_deliver(key, bundled_text, false)
 			return
 	_queue.append({"key": key, "tries": 0, "replace": false})
 	_pump()
