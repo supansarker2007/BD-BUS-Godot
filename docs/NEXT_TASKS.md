@@ -20,6 +20,10 @@ Notes for ChatGPT: state after v0.16.1 (bus models, interior, driver view, arcad
 - Tests: new `tests/check16.gd` (28 checks: models, glass, interior, driver view, LOD, wheel radius, gear table, on-road speed).
 
 - Release metadata: Android export preset and project version are `0.16.1`; version code floor is 132. Push builds publish both signed debug and release APKs under the `v0.16.1` GitHub release tag.
+- Bridge elevation: `RoadShape.bridge_profiles()` groups bridge ways sharing endpoints within a tile and computes one continuous profile per connected chain; only free chain ends ramp, while ends over ground roads stay elevated.
+- Clearance and short spans: profiles detect ground roads below bridges, target at least 5.5 m deck clearance, use a roughly 5.5% approach grade, and keep very short culverts near ground without a visible ramp.
+- Bridge classification is restricted to `bridge=yes` and `bridge=viaduct`; `covered` and `low_water_crossing` remain ground roads.
+- Tile mesh, road index, NPC traffic and bus surface selection now use the shared deck heights. Added synthetic `tests/check17.gd` and two-real-Dhaka-tile `tests/check18.gd`; Android CI runs checks 13–18.
 
 ## Still open
 - Livery colours need a photo check on a phone (web search was down on 2026-12-29). Some operators may need different shades, stripe layout or logo text.
