@@ -27,7 +27,7 @@ def fetch(path):
                 data = response.read()
             if not data.startswith(b"\x1f\x8b"):
                 raise RuntimeError(f"Not gzip data: {url}")
-            target = ROOT / path
+            target = ROOT / (path if "/" in path else "tiles/" + path)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
             return path
