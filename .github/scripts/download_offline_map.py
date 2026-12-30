@@ -36,10 +36,7 @@ def fetch(path):
                 return None
             if exc.code not in (408, 425, 429, 500, 502, 503, 504) or attempt == 8:
                 raise
-        except (urllib.error.URLError, TimeoutError, OSError):
-            if attempt == 8:
-                raise
-        if isinstance(exc, urllib.error.HTTPError) and exc.code == 429:
+            if exc.code == 429:
                 retry_after = exc.headers.get("Retry-After", "")
                 try:
                     wait_seconds = max(10, min(60, int(retry_after)))
@@ -47,8 +44,12 @@ def fetch(path):
                     wait_seconds = min(60, 15 * (attempt + 1))
             else:
                 wait_seconds = min(20, 2 ** attempt)
-            print(f"Retry {attempt + 1}/9 after {wait_seconds}s: {url}", flush=True)
-            time.sleep(wait_seconds)
+        except (urllib.error.URLError, TimeoutError, OSError):
+            if attempt == 8:
+                raise
+            wait_seconds = min(20, 2 ** attempt)
+        print(f"Retry {attempt + 1}/9 after {wait_seconds}s: {url}", flush=True)
+        time.sleep(wait_seconds)
     return None
 
 def run_batch(label, paths, expected=None):
