@@ -51,6 +51,8 @@ var _stale: Dictionary = {}
 var _force_npc := 0
 var _npc_fill_timer := 0.0
 var _traffic_accum := 0.0
+var _world_accum := 0.0
+const WORLD_STEP := 0.10
 const TRAFFIC_STEP := 1.0 / 30.0
 var _perf_timer := 0.0
 var _frame_ms_ema := 16.67
@@ -604,8 +606,18 @@ func _process(delta: float) -> void:
 		traffic.update(traffic_delta, bus_pos, bus.linear_velocity)
 		if traffic.bus_push.length_squared() > 0.0001:
 			bus.apply_push(traffic.bus_push)
-	scenery.update(bus_pos, _night)
-	street_detail.update(delta, bus_pos, _night)
+	_world_accum += delta
+	if _world_accum >= WORLD_STEP:
+		var world_delta := minf(_world_accum, 0.30)
+		_world_accum = fmod(_world_accum, WORLD_STEP)
+		scenery.update(bus_pos, _night)
+		street_detail.update(world_delta, bus_pos, _night)
+		if _manifest_ok:
+			var geo_now := Geo.world_to_lat_lon(bus_pos)
+			var key_now := Geo.tile_key(geo_now.x, geo_now.y, tile_manager.tile_degrees)
+			world_detail.update(world_delta, bus_pos, key_now)
+		if atmosphere != null:
+			atmosphere.update_camera(cam, -_sun.global_transform.basis.z, _night)
 	route.update(delta, bus_pos, bus.speed_kmh, _night)
 	if hud != null and hud.minimap != null:
 		hud.minimap.update(bus_pos, bus.rotation.y)
@@ -622,10 +634,6 @@ func _process(delta: float) -> void:
 				var sp = ch.get_node_or_null("Sound")
 				if sp != null and sp.bus != "Traffic":
 					sp.bus = "Traffic"
-	if _manifest_ok:
-		var geo_now := Geo.world_to_lat_lon(bus_pos)
-		var key_now := Geo.tile_key(geo_now.x, geo_now.y, tile_manager.tile_degrees)
-		world_detail.update(delta, bus_pos, key_now)
 	_update_economy(delta, bus_pos)
 	if _force_npc > 0 and _manifest_ok:
 		_npc_fill_timer -= delta
@@ -635,8 +643,6 @@ func _process(delta: float) -> void:
 			if want > 0 and not _loaded.is_empty():
 				traffic.force_spawn(bus_pos, want)
 				hud.set_status("%s · NPC %d" % [hud.get_node_or_null("Status").text if hud.get_node_or_null("Status") != null else "", int(traffic._vehicles.size())])
-	if atmosphere != null:
-		atmosphere.update_camera(cam, -_sun.global_transform.basis.z, _night)
 	var fwd: Vector3 = -cam.global_transform.basis.z
 	fwd.y = 0.0
 	if fwd.length() > 0.001:
