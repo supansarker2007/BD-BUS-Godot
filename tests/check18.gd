@@ -1,6 +1,5 @@
 extends SceneTree
-## Real Dhaka bridge regression: split OSM ways, ramps above ground roads,
-## end connections and the generated tile mesh. Loads two live map-data tiles.
+## Real Dhaka bridge-chain regression with neighbour context and ground landings.
 
 var checks := 0
 var fails := 0
@@ -19,18 +18,16 @@ func _initialize() -> void:
 func _load_tile(key: String) -> Array:
 	if key == "476_1808":
 		var fixture := FileAccess.get_file_as_bytes("res://tests/data/dhaka_476_1808.json.gz")
+		if fixture.size() > 2 and fixture[0] == 0x1f and fixture[1] == 0x8b:
+			fixture = fixture.decompress_dynamic(-1, FileAccess.COMPRESSION_GZIP)
 		if fixture.size() > 0:
-			if fixture.size() > 2 and fixture[0] == 0x1f and fixture[1] == 0x8b:
-				fixture = fixture.decompress_dynamic(-1, FileAccess.COMPRESSION_GZIP)
-			if fixture.size() > 0:
-				var local_data = JSON.parse_string(fixture.get_string_from_utf8())
-				if local_data is Array and not local_data.is_empty():
-					return local_data
-	var url := "https://supansarker2007.github.io/BD-BUS/map-data/%s.json.gz" % key
+			var local_data = JSON.parse_string(fixture.get_string_from_utf8())
+			if local_data is Array and not local_data.is_empty():
+				return local_data
 	var req := HTTPRequest.new()
 	req.timeout = 12.0
 	get_root().add_child(req)
-	var err := req.request(url)
+	var err := req.request("https://supansarker2007.github.io/BD-BUS/map-data/%s.json.gz" % key)
 	if err != OK:
 		req.queue_free()
 		return []
@@ -52,7 +49,8 @@ func _dist_to_segment(p: Vector3, a: Vector3, b: Vector3) -> float:
 
 func _ground_segments(features: Array) -> Array:
 	var out: Array = []
-	for feature in features:
+	for fi in features.size():
+		var feature = features[fi]
 		if not (feature is Dictionary):
 			continue
 		var tags = feature.get("tags", {})
@@ -63,14 +61,8 @@ func _ground_segments(features: Array) -> Array:
 		var pts := RoadShape.ground_pts(feature.get("geometry", []))
 		var half := Geo.road_width(tags) * 0.5
 		for i in range(pts.size() - 1):
-			out.append({"a": pts[i], "b": pts[i + 1], "half": half})
+			out.append({"a": pts[i], "b": pts[i + 1], "half": half, "feature": fi})
 	return out
-
-func _over_ground(p: Vector3, ground: Array) -> bool:
-	for seg in ground:
-		if _dist_to_segment(p, seg["a"], seg["b"]) <= float(seg["half"]) + 4.0:
-			return true
-	return false
 
 func _run() -> void:
 	await process_frame
@@ -83,70 +75,96 @@ func _run() -> void:
 		if not candidate_features.is_empty():
 			keys.append(candidate)
 			tile_data[candidate] = candidate_features
-	var all_features := 0
-	var total_bridge_ways := 0
+	check(keys.size() == 2, "two real Dhaka map-data tiles loaded: %s" % str(keys))
+	var total_features := 0
+	var total_bridges := 0
+	var total_landing_ends := 0
+	var all_landing_ends_ok := true
 	var total_joints := 0
 	var all_joints_ok := true
+	var all_clearance_ok := true
 	for key in keys:
 		var features: Array = tile_data[key]
-		all_features += features.size()
-		check(features.size() > 0, "real OSM map-data tile %s loaded (%d features)" % [key, features.size()])
+		var context: Array = []
+		for other_key in keys:
+			if other_key != key:
+				context.append_array(tile_data[other_key])
+		total_features += features.size()
+		check(not features.is_empty(), "real OSM tile %s loaded (%d features)" % [key, features.size()])
 		if features.is_empty():
 			continue
-		var built: Dictionary = TileBuilder.build(features)
-		check(built.has("node") and built["node"] is Node3D, "tile %s builds its road mesh" % key)
-		total_bridge_ways += int(built.get("bridges", 0))
+		var built: Dictionary = TileBuilder.build(features, context)
+		check(built.has("node") and built["node"] is Node3D, "tile %s builds with neighbour-aware bridge profiles" % key)
 		(built["node"] as Node3D).queue_free()
 		var profiles: Dictionary = built.get("bridge_profiles", {})
-		var ground := _ground_segments(features)
-		var joint_count := 0
-		var ramp_overlap_count := 0
-		var ramp_overlap_ok := true
-		var end_count := 0
-		var end_ok := true
-		var bridge_ids: Array = profiles.keys()
-		for i in bridge_ids.size():
-			var id_a: int = int(bridge_ids[i])
-			var fa: Dictionary = features[id_a]
-			var ga: Array = fa.get("geometry", [])
-			var pa: Dictionary = profiles[id_a]
-			var pta: PackedVector3Array = pa["pts"]
-			if pta.size() < 2:
+		total_bridges += profiles.size()
+		var all_features: Array = context.duplicate()
+		all_features.append_array(features)
+		var ground := _ground_segments(all_features)
+		var bridge_endpoint_counts: Dictionary = {}
+		for feature in all_features:
+			if not (feature is Dictionary):
 				continue
-			for end_a in [0, pta.size() - 1]:
-				var endpoint: Vector3 = pta[end_a]
-				var ground_here := false
+			var tags = feature.get("tags", {})
+			var geom: Array = feature.get("geometry", [])
+			if not (tags is Dictionary) or not RoadShape.is_bridge(tags) or geom.size() < 2:
+				continue
+			var pts := RoadShape.ground_pts(geom)
+			for ep in [pts[0], pts[pts.size() - 1]]:
+				var nk := RoadShape._bridge_node_key(ep)
+				bridge_endpoint_counts[nk] = int(bridge_endpoint_counts.get(nk, 0)) + 1
+		var landing_ground_ids: Dictionary = {}
+		for profile_id in profiles:
+			var profile: Dictionary = profiles[profile_id]
+			var ppts: PackedVector3Array = profile["pts"]
+			if ppts.size() < 2:
+				continue
+			for ep_index in [0, ppts.size() - 1]:
+				var ep: Vector3 = ppts[ep_index]
+				var nk := RoadShape._bridge_node_key(ep)
+				if int(bridge_endpoint_counts.get(nk, 0)) > 1:
+					continue
+				var ll := Geo.world_to_lat_lon(ep)
+				var tile_parts := key.split("_")
+				var south := float(int(tile_parts[0])) * 0.05
+				var west := float(int(tile_parts[1])) * 0.05
+				var on_border := absf(ll.x - south) < 0.00002 or absf(ll.x - (south + 0.05)) < 0.00002 or absf(ll.y - west) < 0.00002 or absf(ll.y - (west + 0.05)) < 0.00002
+				var joined_ground := false
 				for seg in ground:
-					if _dist_to_segment(endpoint, seg["a"], seg["b"]) <= float(seg["half"]) + 3.0:
-						ground_here = true
-						break
-				if ground_here:
-					end_count += 1
-					var is_ramp_end := bool(pa["ramp_start_a"]) if end_a == 0 else bool(pa["ramp_start_b"])
-					if is_ramp_end or endpoint.y - RoadShape.ground_y(endpoint.x, endpoint.z) < 5.5:
-						end_ok = false
-			for j in range(i + 1, bridge_ids.size()):
-				var id_b: int = int(bridge_ids[j])
-				var fb: Dictionary = features[id_b]
-				var gb: Array = fb.get("geometry", [])
-				var ptb: PackedVector3Array = profiles[id_b]["pts"]
-				for end_a in [0, pta.size() - 1]:
-					for end_b in [0, ptb.size() - 1]:
-						if RoadShape._bridge_node_key(pta[end_a]) == RoadShape._bridge_node_key(ptb[end_b]):
-							joint_count += 1
-							if absf(pta[end_a].y - ptb[end_b].y) >= 0.1:
+					var ga: Vector3 = seg["a"]
+					var gb: Vector3 = seg["b"]
+					if Vector2(ep.x - ga.x, ep.z - ga.z).length() <= 1.5 or Vector2(ep.x - gb.x, ep.z - gb.z).length() <= 1.5:
+						joined_ground = true
+						landing_ground_ids[int(seg["feature"])] = true
+				if joined_ground:
+					total_landing_ends += 1
+					if ep.y - RoadShape.ground_y(ep.x, ep.z) > 0.9:
+						all_landing_ends_ok = false
+				elif not on_border and ep.y - RoadShape.ground_y(ep.x, ep.z) > 0.9:
+					all_landing_ends_ok = false
+			for p in ppts:
+				for seg in ground:
+					if landing_ground_ids.has(int(seg["feature"])):
+						continue
+					if _dist_to_segment(p, seg["a"], seg["b"]) <= float(seg["half"]) + 4.0:
+						if p.y - RoadShape.ground_y(p.x, p.z) < 5.5:
+							all_clearance_ok = false
+		for i in profiles.keys():
+			var pi: PackedVector3Array = profiles[i]["pts"]
+			for j in profiles.keys():
+				if int(j) <= int(i):
+					continue
+				var pj: PackedVector3Array = profiles[j]["pts"]
+				for ea in [pi[0], pi[pi.size() - 1]]:
+					for eb in [pj[0], pj[pj.size() - 1]]:
+						if RoadShape._bridge_node_key(ea) == RoadShape._bridge_node_key(eb):
+							total_joints += 1
+							if absf(ea.y - eb.y) > 0.1:
 								all_joints_ok = false
-			for p in pta:
-				if _over_ground(p, ground):
-					ramp_overlap_count += 1
-					if p.y - RoadShape.ground_y(p.x, p.z) < 5.5:
-						ramp_overlap_ok = false
-		total_joints += joint_count
-		check(ramp_overlap_ok, "bridge deck over ground roads keeps >=5.5 m clearance at %d sampled points" % ramp_overlap_count)
-		check(end_ok, "ground-road bridge ends do not start ramps on top of the road (%d tested ends)" % end_count)
-	check(keys.size() == 2, "two real Dhaka map-data tiles loaded: %s" % str(keys))
-	check(total_bridge_ways > 0, "the two Dhaka tiles include %d real bridge ways" % total_bridge_ways)
-	check(total_joints > 0 and all_joints_ok, "split bridge chain joints stay continuous: %d shared endpoints, no deck dip/step >= 0.1 m" % total_joints)
-	check(all_features > 0, "two-tile Dhaka data set contains %d real OSM features" % all_features)
+	check(total_bridges > 0, "real tiles contain %d bridge ways" % total_bridges)
+	check(total_landing_ends > 0 and all_landing_ends_ok, "ground-connected bridge terminals land within 0.9 m of grade (%d ends)" % total_landing_ends)
+	check(all_clearance_ok, "bridge spans retain at least 5.5 m clearance over non-landing ground roads")
+	check(total_joints > 0 and all_joints_ok, "neighbour-aware split bridge joints match within 0.1 m (%d joints)" % total_joints)
+	check(total_features > 0, "real Dhaka data contains %d OSM features" % total_features)
 	print("CHECK18 SUMMARY checks=%d pass=%d fails=%d" % [checks, checks - fails, fails])
 	quit(1 if fails > 0 else 0)
