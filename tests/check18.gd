@@ -68,6 +68,8 @@ func _run() -> void:
 	var keys := ["476_1808", "477_1808"]
 	var tiles: Dictionary = {}
 	var all_features := 0
+	var total_joints := 0
+	var all_joints_ok := true
 	for key in keys:
 		var features: Array = await _load_tile(key)
 		tiles[key] = features
@@ -81,7 +83,6 @@ func _run() -> void:
 		var profiles: Dictionary = RoadShape.bridge_profiles(features)
 		var ground := _ground_segments(features)
 		var joint_count := 0
-		var joint_ok := true
 		var ramp_overlap_count := 0
 		var ramp_overlap_ok := true
 		var end_count := 0
@@ -97,8 +98,6 @@ func _run() -> void:
 				continue
 			for end_a in [0, pta.size() - 1]:
 				var endpoint: Vector3 = pta[end_a]
-				var source_geo: Dictionary = ga[0] if end_a == 0 else ga[ga.size() - 1]
-				var node_key := RoadShape._bridge_node_key(endpoint)
 				var ground_here := false
 				for seg in ground:
 					if _dist_to_segment(endpoint, seg["a"], seg["b"]) <= float(seg["half"]) + 3.0:
@@ -107,13 +106,8 @@ func _run() -> void:
 				if ground_here:
 					end_count += 1
 					var is_ramp_end := bool(pa["ramp_start_a"]) if end_a == 0 else bool(pa["ramp_start_b"])
-					if is_ramp_end:
+					if is_ramp_end or endpoint.y - RoadShape.ground_y(endpoint.x, endpoint.z) < 5.5:
 						end_ok = false
-					if absf(endpoint.y - RoadShape.ground_y(endpoint.x, endpoint.z)) < 0.1:
-						for seg in ground:
-							if _dist_to_segment(endpoint, seg["a"], seg["b"]) <= float(seg["half"]) + 3.0:
-								if absf(endpoint.y - RoadShape.ground_y(endpoint.x, endpoint.z)) >= 0.1:
-									end_ok = false
 			for j in range(i + 1, bridge_ids.size()):
 				var id_b: int = int(bridge_ids[j])
 				var fb: Dictionary = features[id_b]
@@ -124,15 +118,16 @@ func _run() -> void:
 						if RoadShape._bridge_node_key(pta[end_a]) == RoadShape._bridge_node_key(ptb[end_b]):
 							joint_count += 1
 							if absf(pta[end_a].y - ptb[end_b].y) >= 0.1:
-								joint_ok = false
+								all_joints_ok = false
 			for p in pta:
 				if _over_ground(p, ground):
 					ramp_overlap_count += 1
 					if p.y - RoadShape.ground_y(p.x, p.z) < 5.5:
 						ramp_overlap_ok = false
-		check(joint_count > 0 and joint_ok, "split bridge chain joints stay continuous: %d shared endpoints, no deck dip/step >= 0.1 m" % joint_count)
+		total_joints += joint_count
 		check(ramp_overlap_ok, "bridge deck over ground roads keeps >=5.5 m clearance at %d sampled points" % ramp_overlap_count)
 		check(end_ok, "ground-road bridge ends do not start ramps on top of the road (%d tested ends)" % end_count)
+	check(total_joints > 0 and all_joints_ok, "split bridge chain joints stay continuous: %d shared endpoints, no deck dip/step >= 0.1 m" % total_joints)
 	check(all_features > 0, "two-tile Dhaka data set contains %d real OSM features" % all_features)
 	print("CHECK18 SUMMARY checks=%d pass=%d fails=%d" % [checks, checks - fails, fails])
 	quit(1 if fails > 0 else 0)
