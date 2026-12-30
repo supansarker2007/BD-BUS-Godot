@@ -35,6 +35,7 @@ func _run() -> void:
 	settings.values = settings.default_values()
 	var rv: Dictionary = settings.render_values()
 	check(not bool(settings.get_value("graphics", "show_performance")), "FPS readout defaults off")
+	check(int(rv["fps_limit"]) == 60, "default frame cap is 60 FPS")
 	check(int(rv["msaa"]) == 0 and float(rv["scale_3d"]) <= 0.65, "Medium preset uses no MSAA and 65% or lower render scale")
 	check(int(rv["shadow_atlas"]) <= 1024, "Medium preset uses a compact shadow atlas")
 	var mirror_source := FileAccess.get_file_as_string("res://scripts/bus_look.gd")
