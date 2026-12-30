@@ -1,0 +1,76 @@
+name: Prepare Offline Map Cache
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/scripts/download_offline_map.py"
+      - ".github/workflows/prepare-offline-map.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Download and cache complete OSM map
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Check out project
+        uses: actions/checkout@v4
+
+      - name: Read map manifest and build cache key
+        id: map-manifest
+        run: |
+          set -euo pipefail
+          curl -fL --retry 5 --retry-all-errors --retry-delay 2 \
+            "https://supansarker2007.github.io/BD-BUS/map-data/manifest.json" \
+            -o "$RUNNER_TEMP/map-manifest.json"
+          python3 - <<'PY'
+          import json, os
+          with open(os.environ["RUNNER_TEMP"] + "/map-manifest.json", encoding="utf-8") as f:
+              m = json.load(f)
+          key = "offline-map-v1-{}-{}-{}".format(
+              int(m["tileCount"]),
+              int(m["buildingPartFileCount"]),
+              int(m["mapDataSizeBytes"]),
+          )
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write("cache_key=" + key + "\\n")
+          print("Offline map cache key: " + key)
+          PY
+
+      - name: Restore offline map cache
+        id: offline-map-cache
+        uses: actions/cache@v4
+        with:
+          path: data/offline_map
+          key: ${{ steps.map-manifest.outputs.cache_key }}
+
+      - name: Install downloader dependency
+        if: steps.offline-map-cache.outputs.cache-hit != 'true'
+        run: python3 -m pip install --disable-pip-version-check requests
+
+      - name: Download complete real OSM map
+        if: steps.offline-map-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/download_offline_map.py
+          du -sh data/offline_map
+          du -sb data/offline_map
+
+      - name: Verify cache contents
+        run: |
+          set -euo pipefail
+          test -s data/offline_map/manifest.json
+          python3 - <<'PY'
+          import json, pathlib
+          root = pathlib.Path("data/offline_map")
+          m = json.loads((root / "manifest.json").read_text())
+          actual = sum(1 for p in root.rglob("*.json.gz"))
+          expected = int(m["tileCount"]) + int(m["landcoverTileCount"]) + int(m["poiTileCount"]) + int(m["buildingPartFileCount"])
+          print(f"Offline map: {actual} gzip files; manifest expects {expected}")
+          if actual != expected:
+              raise SystemExit(f"Incomplete offline map cache: expected {expected}, found {actual}")
+          PY
