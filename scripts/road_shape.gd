@@ -227,7 +227,12 @@ static func bridge_profiles(features: Array) -> Dictionary:
 			max_distance = INF
 		var rise := rise_want
 		var ramp := 0.0
-		if not short_culvert and not is_inf(max_distance):
+		if not short_culvert and over_ground:
+			# Preserve the required crossing clearance; the slightly longer ramp
+			# gives a small numerical margin at the 5.5% grade.
+			rise = rise_want
+			ramp = rise / RAMP_SLOPE
+		elif not short_culvert and not is_inf(max_distance):
 			rise = minf(rise_want, max_distance * RAMP_SLOPE)
 			ramp = rise / RAMP_SLOPE if rise > 0.01 else 0.0
 		elif not short_culvert:
