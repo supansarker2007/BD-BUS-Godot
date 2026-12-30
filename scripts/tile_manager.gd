@@ -27,6 +27,7 @@ var failed_tiles: Dictionary = {}
 # Counters for tests and the status line.
 var net_downloads := 0
 var offline_hits := 0
+var manifest_net_requests := 0
 var cache_hits := 0
 var fallback_uses := 0
 var net_failures := 0
@@ -78,6 +79,7 @@ func _apply_manifest(parsed: Dictionary) -> void:
 
 func _request_manifest() -> void:
 	_manifest_tries += 1
+	manifest_net_requests += 1
 	var req := HTTPRequest.new()
 	req.name = "ManifestRequest"
 	req.timeout = MANIFEST_TIMEOUT
