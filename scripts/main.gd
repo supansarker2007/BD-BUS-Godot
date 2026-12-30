@@ -620,7 +620,7 @@ func _process(delta: float) -> void:
 			atmosphere.update_camera(cam, -_sun.global_transform.basis.z, _night)
 	route.update(delta, bus_pos, bus.speed_kmh, _night)
 	if hud != null and hud.minimap != null:
-		hud.minimap.update(bus_pos, bus.rotation.y)
+		hud.minimap.update(bus_pos, bus.rotation.y, delta)
 	if traffic.wrecks_total != _last_wrecks:
 		if _econ != null and _placed:
 			_econ.add_collision_damage(1.0)
