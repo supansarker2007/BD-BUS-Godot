@@ -31,9 +31,9 @@ func _run() -> void:
 	check(not RoadShape.is_bridge({"bridge": "covered"}) and not RoadShape.is_bridge({"bridge": "low_water_crossing"}) and not RoadShape.is_bridge({"bridge": "no"}), "covered, low_water_crossing and bridge=no remain ground roads")
 
 	var chain := [
-		_road([[0.0, 0.0], [100.0, 0.0]], {"highway": "primary", "bridge": "yes", "layer": "1", "name": "Test Flyover"}),
-		_road([[100.0, 0.0], [200.0, 0.0]], {"highway": "primary", "bridge": "yes", "layer": "1", "name": "Test Flyover"}),
-		_road([[100.0, -40.0], [100.0, 40.0]], {"highway": "primary", "name": "Ground road"}),
+		_road([[0.0, 0.0], [200.0, 0.0]], {"highway": "primary", "bridge": "yes", "layer": "1", "name": "Test Flyover"}),
+		_road([[200.0, 0.0], [400.0, 0.0]], {"highway": "primary", "bridge": "yes", "layer": "1", "name": "Test Flyover"}),
+		_road([[200.0, -40.0], [200.0, 40.0]], {"highway": "primary", "name": "Ground road"}),
 	]
 	var profiles: Dictionary = RoadShape.bridge_profiles(chain)
 	check(profiles.size() == 2, "two connected OSM bridge ways produce two shared chain profiles")
@@ -42,7 +42,7 @@ func _run() -> void:
 		var b: PackedVector3Array = profiles[1]["pts"]
 		check(absf(a[a.size() - 1].y - b[0].y) < 0.1, "split bridge joint has no vertical step or return to ground")
 		var mid_y := a[a.size() - 1].y
-		check(mid_y - RoadShape.ground_y(100.0, 0.0) >= 5.5, "bridge crossing a ground road keeps at least 5.5 m deck clearance")
+		check(mid_y - RoadShape.ground_y(200.0, 0.0) >= 5.5, "bridge crossing a ground road keeps at least 5.5 m deck clearance")
 		check(bool(profiles[0]["ramp_start_a"]) and not bool(profiles[0]["ramp_start_b"]), "only a real free chain end is a ramp start on the first way")
 		check(not bool(profiles[1]["ramp_start_a"]) and bool(profiles[1]["ramp_start_b"]), "only a real free chain end is a ramp start on the second way")
 
