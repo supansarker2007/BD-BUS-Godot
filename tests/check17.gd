@@ -1,0 +1,69 @@
+extends SceneTree
+## Deterministic bridge-profile unit checks. Real map coverage lives in check18.
+
+var checks := 0
+var fails := 0
+
+func check(ok: bool, message: String) -> void:
+	checks += 1
+	if ok:
+		print("CHECK17 PASS ", message)
+	else:
+		fails += 1
+		print("CHECK17 FAIL ", message)
+
+func _initialize() -> void:
+	_run.call_deferred()
+
+func _geometry(points: Array) -> Array:
+	var out: Array = []
+	for p in points:
+		var ll: Vector2 = Geo.world_to_lat_lon(Vector3(float(p[0]), 0.0, float(p[1])))
+		out.append({"lat": ll.x, "lon": ll.y})
+	return out
+
+func _road(points: Array, tags: Dictionary) -> Dictionary:
+	return {"tags": tags, "geometry": _geometry(points)}
+
+func _run() -> void:
+	await process_frame
+	check(RoadShape.is_bridge({"bridge": "yes"}) and RoadShape.is_bridge({"bridge": "viaduct"}), "bridge=yes and bridge=viaduct are elevated bridge types")
+	check(not RoadShape.is_bridge({"bridge": "covered"}) and not RoadShape.is_bridge({"bridge": "low_water_crossing"}) and not RoadShape.is_bridge({"bridge": "no"}), "covered, low_water_crossing and bridge=no remain ground roads")
+
+	var chain := [
+		_road([[0.0, 0.0], [100.0, 0.0]], {"highway": "primary", "bridge": "yes", "layer": "1", "name": "Test Flyover"}),
+		_road([[100.0, 0.0], [200.0, 0.0]], {"highway": "primary", "bridge": "yes", "layer": "1", "name": "Test Flyover"}),
+		_road([[100.0, -40.0], [100.0, 40.0]], {"highway": "primary", "name": "Ground road"}),
+	]
+	var profiles: Dictionary = RoadShape.bridge_profiles(chain)
+	check(profiles.size() == 2, "two connected OSM bridge ways produce two shared chain profiles")
+	if profiles.size() == 2:
+		var a: PackedVector3Array = profiles[0]["pts"]
+		var b: PackedVector3Array = profiles[1]["pts"]
+		check(absf(a[a.size() - 1].y - b[0].y) < 0.1, "split bridge joint has no vertical step or return to ground")
+		var mid_y := a[a.size() - 1].y
+		check(mid_y - RoadShape.ground_y(100.0, 0.0) >= 5.5, "bridge crossing a ground road keeps at least 5.5 m deck clearance")
+		check(bool(profiles[0]["ramp_start_a"]) and not bool(profiles[0]["ramp_start_b"]), "only a real free chain end is a ramp start on the first way")
+		check(not bool(profiles[1]["ramp_start_a"]) and bool(profiles[1]["ramp_start_b"]), "only a real free chain end is a ramp start on the second way")
+
+	var culvert := [_road([[300.0, 0.0], [310.0, 0.0]], {"highway": "tertiary", "bridge": "yes", "layer": "1"})]
+	var cp: Dictionary = RoadShape.bridge_profiles(culvert)
+	var culvert_ok := cp.size() == 1
+	if culvert_ok:
+		var cpts: PackedVector3Array = cp[0]["pts"]
+		culvert_ok = float(cp[0]["rise"]) <= 0.1 and absf(cpts[0].y - RoadShape.ground_y(cpts[0].x, cpts[0].z)) < 0.1 and absf(cpts[cpts.size() - 1].y - RoadShape.ground_y(cpts[cpts.size() - 1].x, cpts[cpts.size() - 1].z)) < 0.1
+	check(culvert_ok, "very short culvert stays near ground with no visible ramp")
+
+	var endpoint_over_road := [
+		_road([[400.0, 0.0], [500.0, 0.0]], {"highway": "primary", "bridge": "viaduct", "layer": "1"}),
+		_road([[400.0, -30.0], [400.0, 30.0]], {"highway": "secondary"})
+	]
+	var ep: Dictionary = RoadShape.bridge_profiles(endpoint_over_road)
+	var endpoint_ok := ep.size() == 1
+	if endpoint_ok:
+		var epts: PackedVector3Array = ep[0]["pts"]
+		endpoint_ok = not bool(ep[0]["ramp_start_a"]) and epts[0].y - RoadShape.ground_y(epts[0].x, epts[0].z) >= 5.5
+	check(endpoint_ok, "a bridge end over a ground road stays elevated and does not place a ramp on it")
+
+	print("CHECK17 SUMMARY checks=%d pass=%d fails=%d" % [checks, checks - fails, fails])
+	quit(1 if fails > 0 else 0)
