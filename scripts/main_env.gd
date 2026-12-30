@@ -142,6 +142,7 @@ func _on_quality_changed(rv: Dictionary) -> void:
 		atmosphere.apply_gfx(rv, _night)
 	if _ground_mat != null:
 		_ground_mat.set_shader_parameter("detail_on", 1.0 if int(rv.get("ground_detail", 0)) > 0 else 0.0)
+		_ground_mat.set_shader_parameter("simple_mode", 1.0 if q <= 1 else 0.0)
 	if world_detail != null and world_detail.has_method("set_gfx_preset"):
 		world_detail.set_gfx_preset(q)
 	if scenery != null and scenery.has_method("set_gfx_preset"):
