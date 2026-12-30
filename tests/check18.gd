@@ -213,7 +213,6 @@ func _run() -> void:
 					var gp: Vector3 = ground_end["p"]
 					if Vector2(ep.x - gp.x, ep.z - gp.z).length() <= 1.5:
 						landing_ground_ids[int(ground_end["feature"])] = true
-						landing_positions.append(ep)
 		for profile_id in profiles:
 			var profile: Dictionary = profiles[profile_id]
 			var ppts: PackedVector3Array = profile["pts"]
