@@ -224,7 +224,7 @@ static func build(features: Array) -> Dictionary:
 		marks.mesh = mark_mesh
 		marks.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		root.add_child(marks)
-	return {"node": root, "roads": road_count, "segments": segment_count, "kerbs": kerb_count, "footpaths": foot_count, "puddles": puddle_count, "bridges": bridge_count, "triangles": tri_count, "collider_tris": all_tris.size() / 3}
+	return {"node": root, "roads": road_count, "segments": segment_count, "kerbs": kerb_count, "footpaths": foot_count, "puddles": puddle_count, "bridges": bridge_count, "triangles": tri_count, "collider_tris": all_tris.size() / 3, "bridge_profiles": bridge_profiles}
 static func _bquad(v: PackedVector3Array, n: PackedVector3Array, c: PackedColorArray, p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, normal: Vector3, col: Color) -> void:
 	v.append(p0)
 	v.append(p1)
