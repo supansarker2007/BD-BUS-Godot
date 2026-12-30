@@ -289,6 +289,16 @@ func _begin_shift(to_gear: int) -> void:
 	shifting = true
 	_shift_timer = SHIFT_TIME_UP if to_gear > gear_index else SHIFT_TIME_DOWN
 	gear_change_count += 1
+## Hard arcade speed limiter. Applied in the physics integration step so gravity
+## on downhill slopes cannot push the bus beyond its configured forward cap.
+func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
+	var fwd := Vector3(-state.transform.basis.z.x, 0.0, -state.transform.basis.z.z)
+	if fwd.length_squared() < 0.0001:
+		return
+	fwd = fwd.normalized()
+	var forward_speed := state.linear_velocity.dot(fwd)
+	if forward_speed > top_speed_ms:
+		state.linear_velocity -= fwd * (forward_speed - top_speed_ms)
 func _physics_process(delta: float) -> void:
 	if wheels.is_empty():
 		return
