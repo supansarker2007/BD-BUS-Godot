@@ -300,7 +300,7 @@ static func _point_segment_distance(p: Vector3, a: Vector3, b: Vector3) -> float
 	var ab := Vector2(b.x - a.x, b.z - a.z)
 	var ap := Vector2(p.x - a.x, p.z - a.z)
 	var t := clampf(ap.dot(ab) / maxf(ab.length_squared(), 0.0001), 0.0, 1.0)
-	return ap.distance_to(ab * t + Vector2(a.x, a.z))
+	return Vector2(p.x, p.z).distance_to(Vector2(a.x, a.z) + ab * t)
 
 static func _point_over_ground_road(p: Vector3, ground_segments: Array, extra: float) -> bool:
 	for seg in ground_segments:
