@@ -76,8 +76,18 @@ func _run() -> void:
 	var endpoint_ok := ep.size() == 1
 	if endpoint_ok:
 		var epts: PackedVector3Array = ep[0]["pts"]
-		endpoint_ok = not bool(ep[0]["ramp_start_a"]) and epts[0].y - RoadShape.ground_y(epts[0].x, epts[0].z) >= 5.5
-	check(endpoint_ok, "a bridge end over a ground road stays elevated and does not place a ramp on it")
+		endpoint_ok = not bool(ep[0]["ramp_start_a"]) and epts[0].y - RoadShape.ground_y(400.0, 0.0) >= 5.5
+	check(endpoint_ok, "a ground road passing under a bridge terminal does not become a false landing")
 
+	var landing := [
+		_road([[600.0, 0.0], [700.0, 0.0]], {"highway": "primary", "bridge": "yes", "layer": "1"}),
+		_road([[600.0, -35.0], [600.0, 0.0]], {"highway": "secondary", "name": "Joining ground road"})
+	]
+	var lp: Dictionary = RoadShape.bridge_profiles(landing)
+	var landing_ok := lp.size() == 1
+	if landing_ok:
+		var lpts: PackedVector3Array = lp[0]["pts"]
+		landing_ok = bool(lp[0]["ramp_start_a"]) and lpts[0].y - RoadShape.ground_y(lpts[0].x, lpts[0].z) < 0.9
+	check(landing_ok, "a bridge terminal shared with a ground-road endpoint ramps down to grade")
 	print("CHECK17 SUMMARY checks=%d pass=%d fails=%d" % [checks, checks - fails, fails])
 	quit(1 if fails > 0 else 0)
