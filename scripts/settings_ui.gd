@@ -47,6 +47,7 @@ func _ready() -> void:
 	_add_section(list, "VISUAL AND GRAPHICS")
 	_add_choice(list, "graphics", "quality", "Graphics Quality", SD.QUALITY_NAMES, true)
 	_add_choice(list, "graphics", "fps_limit", "FPS Limit", _fps_names(), false)
+	_add_choice(list, "graphics", "show_performance", "FPS / Frame Time Readout", ["Off", "On"], false)
 	_add_choice(list, "graphics", "resolution_scale", "Resolution Scale", SD.SCALE_NAMES, false)
 	_add_choice(list, "graphics", "shadow_quality", "Shadow Quality", SD.SHADOW_NAMES, false)
 	_add_choice(list, "graphics", "view_distance", "View Distance", SD.VIEW_NAMES, false)
@@ -186,8 +187,8 @@ func _cycle(rec: Dictionary) -> void:
 	var cur = _sd.get_value(rec["section"], rec["key"])
 	if rec["kind"] == "quality":
 		_sd.set_quality((int(cur) + 1) % SD.QUALITY_NAMES.size())
-	elif rec["section"] == "controls" and rec["key"] == "vibration":
-		_sd.set_value("controls", "vibration", not bool(cur))
+	elif typeof(cur) == TYPE_BOOL:
+		_sd.set_value(rec["section"], rec["key"], not bool(cur))
 	else:
 		_sd.set_value(rec["section"], rec["key"], (int(cur) + 1) % (rec["options"] as Array).size())
 	_after_change()
@@ -228,7 +229,9 @@ func refresh_rows() -> void:
 		else:
 			var cur = _sd.get_value(rec["section"], rec["key"])
 			var text := ""
-			if rec["kind"] == "quality":
+			if typeof(cur) == TYPE_BOOL:
+				text = str((rec["options"] as Array)[1 if bool(cur) else 0])
+			elif rec["kind"] == "quality":
 				text = str(SD.QUALITY_NAMES[clampi(int(cur), 0, SD.QUALITY_NAMES.size() - 1)])
 			elif rec["section"] == "controls" and rec["key"] == "vibration":
 				text = "On" if bool(cur) else "Off"
