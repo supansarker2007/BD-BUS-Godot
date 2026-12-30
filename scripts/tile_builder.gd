@@ -4,8 +4,8 @@ const BRIDGE_COL := Color(0.72, 0.72, 0.69)
 const FLYOVER_COL := Color(0.78, 0.78, 0.75)
 const TRUSS_COL := Color(0.46, 0.52, 0.57)
 const PILLAR_COL := Color(0.62, 0.62, 0.60)
-static func build(features: Array) -> Dictionary:
-	var bridge_profiles := RoadShape.bridge_profiles(features)
+static func build(features: Array, context_features: Array = []) -> Dictionary:
+	var bridge_profiles := RoadShape.bridge_profiles(features, context_features)
 	var buckets := {}
 	var center_mark := PackedVector3Array()
 	var edge_mark := PackedVector3Array()
