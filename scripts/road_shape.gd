@@ -264,7 +264,7 @@ static func bridge_profiles(features: Array, context_features: Array = []) -> Di
 							nearest_ground = minf(nearest_ground, source_distance)
 			var approach_length := base_ramp_length
 			if over_ground and not is_inf(nearest_ground):
-				approach_length = minf(approach_length, maxf(10.0, nearest_ground))
+				approach_length = minf(approach_length, maxf(10.0, nearest_ground - 8.0))
 			ramp_length_by_start[str(candidate_node)] = approach_length
 			distances_by_start[str(candidate_node)] = candidate_dist
 		var rise := rise_want
