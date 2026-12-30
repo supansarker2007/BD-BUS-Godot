@@ -116,7 +116,7 @@ jobs:
       - name: Run existing headless checks
         run: |
           set -euo pipefail
-          for check in tests/check13.gd tests/check14.gd tests/check15.gd tests/check16.gd; do
+          for check in tests/check13.gd tests/check14.gd tests/check15.gd tests/check16.gd tests/check18.gd; do
             echo "===== $check ====="
             "$GODOT_BIN" --headless --path . --script "$check"
           done
@@ -155,7 +155,7 @@ jobs:
             - AC premium coaches have distinct top-speed caps of 220+ km/h; quality non-AC company buses 180+ km/h; local/city buses 140+ km/h.
             - AC and premium buses receive stronger torque and faster acceleration; six forward gears and reverse are retained.
             - Physics integration applies a hard forward-speed limiter to prevent downhill gravity exceeding the configured cap.
-            - Regression tests verify all 16 distinct speed caps, class minimums, torque thresholds and limiter presence; CI runs check13–check16.
+            - Regression tests verify all 16 distinct speed caps, class minimums, torque thresholds and limiter presence; CI runs check13–check16 and check18.
 
             Previous v0.16.0 improvements (buses, interior and speed feel):
             - Bus body shape, all 16 buses: shaped coach body with tall flat glass side panels, slight tumblehome, raked windscreen, curved roof, front and rear bumpers, wheel arches cut into the lower body, side skirts and a visible chassis gap. Details: destination board, wipers, two headlights per side, tail lights, side markers, mirrors on arms, door seams, fuel cap, luggage bay panels, roof AC unit, roof rack, exhaust.
