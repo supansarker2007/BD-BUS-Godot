@@ -37,7 +37,7 @@ jobs:
               int(m["mapDataSizeBytes"]),
           )
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-              f.write("cache_key=" + key + "\\n")
+              f.write("cache_key=" + key + "\n")
           print("Offline map cache key: " + key)
           PY
 
