@@ -54,7 +54,7 @@ def fetch(path):
                 continue
             response.raise_for_status()
             data = response.content
-            if not data.startswith(b"\\x1f\\x8b"):
+            if not data.startswith(b"\x1f\x8b"):
                 raise RuntimeError(f"Not gzip data: {url}")
             target = ROOT / (path if "/" in path else "tiles/" + path)
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -78,7 +78,7 @@ def main():
     manifest = manifest_response.json()
     if not isinstance(manifest, dict) or float(manifest.get("tileDegrees", 0)) != TILE:
         raise RuntimeError("Unexpected map-data manifest or tile size")
-    (ROOT / "manifest.json").write_text(json.dumps(manifest, separators=(",", ":")) + "\\n", encoding="utf-8")
+    (ROOT / "manifest.json").write_text(json.dumps(manifest, separators=(",", ":")) + "\n", encoding="utf-8")
 
     lat_ids = range(math.floor(SOUTH / TILE), math.floor(NORTH / TILE) + 1)
     lon_ids = range(math.floor(WEST / TILE), math.floor(EAST / TILE) + 1)
