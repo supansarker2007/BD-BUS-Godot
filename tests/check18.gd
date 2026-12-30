@@ -189,6 +189,7 @@ func _run() -> void:
 				var nk := RoadShape._bridge_node_key(ep)
 				bridge_endpoint_counts[nk] = int(bridge_endpoint_counts.get(nk, 0)) + 1
 		var landing_ground_ids: Dictionary = {}
+		var landing_positions: Array = []
 		var ground_ends := _ground_endpoints(all_features)
 		# Exclude complete ground ways whose endpoint joins any true bridge-chain
 		# terminal; do not mistake a road vertex under the span for a landing.
@@ -207,6 +208,7 @@ func _run() -> void:
 					var gp: Vector3 = ground_end["p"]
 					if Vector2(ep.x - gp.x, ep.z - gp.z).length() <= 1.5:
 						landing_ground_ids[int(ground_end["feature"])] = true
+						landing_positions.append(ep)
 		for profile_id in profiles:
 			var profile: Dictionary = profiles[profile_id]
 			var ppts: PackedVector3Array = profile["pts"]
@@ -235,9 +237,15 @@ func _run() -> void:
 				elif not on_border and ep.y - RoadShape.ground_y(ep.x, ep.z) > 0.9:
 					all_landing_ends_ok = false
 			for p in ppts:
+				var near_landing := false
+				for landing in landing_positions:
+					var lp: Vector3 = landing
+					if Vector2(p.x - lp.x, p.z - lp.z).length() <= 10.0:
+						near_landing = true
+						break
+				if near_landing:
+					continue
 				for seg in ground:
-					if landing_ground_ids.has(int(seg["feature"])):
-						continue
 					if _dist_to_segment(p, seg["a"], seg["b"]) <= float(seg["half"]) + 4.0:
 						if p.y - RoadShape.ground_y(p.x, p.z) < 5.5:
 							all_clearance_ok = false
