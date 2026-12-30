@@ -113,6 +113,14 @@ jobs:
           set -euo pipefail
           "$GODOT_BIN" --headless --path . --import
 
+      - name: Run existing headless checks
+        run: |
+          set -euo pipefail
+          for check in tests/check13.gd tests/check14.gd tests/check15.gd tests/check16.gd; do
+            echo "===== $check ====="
+            "$GODOT_BIN" --headless --path . --script "$check"
+          done
+
       - name: Apply version and export APK
         env:
           INPUT_VERSION: ${{ github.event.inputs.version || '0.16.0' }}
