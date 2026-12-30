@@ -265,6 +265,13 @@ func _run() -> void:
 	var main_node = load("res://scripts/main.gd").new()
 	var chosen: Dictionary = main_node._find_start_on_roads([roundabout, straight], Vector2.ZERO)
 	check(not chosen.is_empty() and str(chosen.get("name", "")) == "Straight approach", "city start avoids roundabouts and prefers a long junction-clear segment")
+	var narayanganj: Array = await _load_tile("472_1810")
+	check(not narayanganj.is_empty(), "real Narayanganj tile 472_1810 loaded")
+	if not narayanganj.is_empty():
+		var city_world := Geo.geo_to_world(23.6238, 90.5)
+		var city_start: Dictionary = main_node._find_start_on_roads(narayanganj, Vector2(city_world.x, city_world.z))
+		var city_name := str(city_start.get("name", "")).to_lower()
+		check(not city_start.is_empty() and not city_name.contains("roundabout"), "Narayanganj start avoids the Chashara roundabout")
 	main_node.free()
 	print("CHECK18 SUMMARY checks=%d pass=%d fails=%d" % [checks, checks - fails, fails])
 	quit(1 if fails > 0 else 0)
