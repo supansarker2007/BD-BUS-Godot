@@ -470,7 +470,7 @@ func _apply_ride(delta: float, forward_speed: float) -> void:
 		ride_dist = fmod(ride_dist, 1000.0)
 	road_info = {}
 	if road_index != null and road_index.has_method("info_at"):
-		road_info = road_index.info_at(Vector3(global_position.x, 0.0, global_position.z))
+		road_info = road_index.info_at(Vector3(global_position.x, global_position.y, global_position.z))
 	var r_surf := current_surface
 	var r_hw := str(road_info.get("highway", "residential"))
 	var r_fly := bool(road_info.get("flyover", false))
