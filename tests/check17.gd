@@ -45,6 +45,20 @@ func _run() -> void:
 		check(mid_y - RoadShape.ground_y(200.0, 0.0) >= 5.5, "bridge crossing a ground road keeps at least 5.5 m deck clearance")
 		check(bool(profiles[0]["ramp_start_a"]) and not bool(profiles[0]["ramp_start_b"]), "only a real free chain end is a ramp start on the first way")
 		check(not bool(profiles[1]["ramp_start_a"]) and bool(profiles[1]["ramp_start_b"]), "only a real free chain end is a ramp start on the second way")
+		var road_index = preload("res://scripts/road_index.gd").new()
+		road_index.add_tile("bridge-check", chain)
+		var deck_info: Dictionary = road_index.info_at(Vector3(200.0, mid_y + 1.2, 0.0))
+		var ground_info: Dictionary = road_index.info_at(Vector3(200.0, RoadShape.ground_y(200.0, 0.0) + 1.2, 0.0))
+		check(bool(deck_info["bridge"]) and not bool(ground_info["bridge"]), "road index selects the bridge deck above and ground road below by height")
+		var traffic = preload("res://scripts/traffic.gd").new()
+		traffic.add_tile("bridge-check", chain)
+		var traffic_joint_ok := traffic.way_count() == 3
+		if traffic_joint_ok:
+			var npc_a: PackedVector3Array = traffic._ways[0]["pts"]
+			var npc_b: PackedVector3Array = traffic._ways[1]["pts"]
+			traffic_joint_ok = absf(npc_a[npc_a.size() - 1].y - npc_b[0].y) < 0.1 and npc_a[npc_a.size() - 1].y - RoadShape.ground_y(200.0, 0.0) >= 5.5
+		check(traffic_joint_ok, "NPC traffic way profiles preserve the same continuous elevated bridge deck")
+		traffic.free()
 
 	var culvert := [_road([[300.0, 0.0], [310.0, 0.0]], {"highway": "tertiary", "bridge": "yes", "layer": "1"})]
 	var cp: Dictionary = RoadShape.bridge_profiles(culvert)
