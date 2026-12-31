@@ -3,6 +3,9 @@ const START_LAT := 23.818502
 const START_LON := 90.414495
 const TILE_RADIUS := 1
 const STREAM_INTERVAL := 0.35
+const EDGE_MARGIN_DEG := 0.001
+const EDGE_SNAP_DEG := 0.0001
+const RING_DELAY := 1.0
 const GROUND_Y := 0.07
 const Cities = preload("res://scripts/cities.gd")
 const HUMAN_HEIGHT := 1.72
@@ -17,6 +20,10 @@ var _door_open := false
 var _current_tile := Vector2i(-9999, -9999)
 var _loaded: Dictionary = {}
 var _loading: Dictionary = {}
+var _ring_timer := -1.0
+var _stream_wait := 0.0
+var _dirty_rebuild: Array = []
+var _dirty_timer := 0.0
 var _stream_pending: Array = []
 var _stream_pending_keys: Dictionary = {}
 var _road_total := 0
@@ -226,6 +233,7 @@ func _city_from_pos(pos: Vector3) -> String:
 func _free_all_tiles() -> void:
 	_stream_pending.clear()
 	_stream_pending_keys.clear()
+	_dirty_rebuild.clear()
 	for key in _loaded.keys():
 		var rec: Dictionary = _loaded[key]
 		_road_total -= int(rec["roads"])
@@ -268,7 +276,8 @@ func _on_start_here(pos: Vector3, heading: float) -> void:
 	if cam != null:
 		cam.snap()
 	_current_tile = Vector2i(-9999, -9999)
-	_update_streaming(true)
+	_update_streaming(true, 0)
+	_ring_timer = RING_DELAY
 	_refresh_status()
 func _on_overlay_closed() -> void:
 	if garage_ui != null and garage_ui.visible:
@@ -299,9 +308,10 @@ func _on_manifest(manifest: Dictionary) -> void:
 		map_ui.set_manifest(manifest)
 	world_detail.on_manifest(manifest)
 	_start_key = Geo.tile_key(_start_lat, _start_lon, tile_manager.tile_degrees)
-	_update_streaming(true)
+	_update_streaming(true, 0)
+	_ring_timer = RING_DELAY
 	_refresh_status()
-func _update_streaming(force: bool) -> void:
+func _update_streaming(force: bool, radius: int = TILE_RADIUS) -> void:
 	if not _manifest_ok:
 		return
 	var td: float = tile_manager.tile_degrees
@@ -312,8 +322,8 @@ func _update_streaming(force: bool) -> void:
 		return
 	_current_tile = Vector2i(iy, ix)
 	var keys: Array = []
-	for dy in range(-TILE_RADIUS, TILE_RADIUS + 1):
-		for dx in range(-TILE_RADIUS, TILE_RADIUS + 1):
+	for dy in range(-radius, radius + 1):
+		for dx in range(-radius, radius + 1):
 			var ty := iy + dy
 			var tx := ix + dx
 			if ty * td > Geo.NORTH or (ty + 1) * td < Geo.SOUTH or tx * td > Geo.EAST or (tx + 1) * td < Geo.WEST:
@@ -336,6 +346,7 @@ func _update_streaming(force: bool) -> void:
 			traffic.remove_tile(key)
 			street_detail.remove_tile(key)
 			route.remove_tile(key)
+			_dirty_rebuild.erase(key)
 	if _manifest_ok:
 		world_detail.on_tiles_changed(_loaded.keys())
 		scenery.on_tiles_changed(_loaded.keys())
@@ -343,7 +354,8 @@ func _update_streaming(force: bool) -> void:
 func _pump_stream() -> void:
 	# Load at most one map tile per frame so the first frame, the splash screen
 	# and the HUD come up at once even when the whole map is bundled offline.
-	if _stream_pending.is_empty():
+	# A short pause after each tile keeps the game responsive between tiles.
+	if _stream_pending.is_empty() or _stream_wait > 0.0:
 		return
 	var key: String = str(_stream_pending.pop_front())
 	_stream_pending_keys.erase(key)
@@ -374,6 +386,7 @@ func _on_tile_ready(key: String, features: Array) -> void:
 	if _loaded.has(key):
 		return
 	_build_tile(key, features, info)
+	_stream_wait = 0.3
 	if key == _start_key and not _placed:
 		var start := _find_start_on_roads(features, _start_target)
 		if not start.is_empty():
@@ -399,51 +412,185 @@ func _on_tile_replaced(key: String, features: Array) -> void:
 		traffic.remove_tile(key)
 		street_detail.remove_tile(key)
 		route.remove_tile(key)
+		_dirty_rebuild.erase(key)
 		_build_tile(key, features, info)
 	_refresh_status()
 func _build_tile(key: String, features: Array, info: Dictionary) -> void:
 	map_data.add_tile(key, features)
 	street_detail.add_tile(key, features)
 	route.add_tile(key, features)
+	var edge := _edge_info(key, features)
 	_loaded[key] = {
 		"node": null, "roads": 0, "segments": 0, "triangles": 0, "bridges": 0,
 		"iy": int(info["iy"]), "ix": int(info["ix"]), "features": features,
+		"edge": edge["features"], "side_features": edge["side_features"],
+		"bridge_sides": edge["bridge_sides"],
 	}
-	_rebuild_bridge_neighbourhood()
-func _rebuild_bridge_neighbourhood() -> void:
-	# Rebuild all loaded tiles in a 3x3 context whenever a neighbour arrives.
-	# The mesh, road index and NPC traffic then share identical bridge profiles.
-	for key in _loaded.keys():
-		var rec: Dictionary = _loaded[key]
-		var context_features: Array = []
-		for other_key in _loaded.keys():
-			if other_key == key:
-				continue
-			var other: Dictionary = _loaded[other_key]
-			if absi(int(other["iy"]) - int(rec["iy"])) <= 1 and absi(int(other["ix"]) - int(rec["ix"])) <= 1:
-				context_features.append_array(other["features"])
-		if rec["node"] != null:
-			rec["node"].queue_free()
-		road_index.remove_tile(key)
-		traffic.remove_tile(key)
-		var features: Array = rec["features"]
-		var built: Dictionary = TileBuilder.build(features, context_features)
-		var node: Node3D = built["node"]
-		node.name = "Tile_" + key
-		add_child(node)
-		road_index.add_tile(key, features, context_features)
-		traffic.add_tile(key, features, context_features)
-		rec["node"] = node
-		rec["roads"] = int(built["roads"])
-		rec["segments"] = int(built["segments"])
-		rec["triangles"] = int(built.get("triangles", 0))
-		rec["bridges"] = int(built.get("bridges", 0))
-		_loaded[key] = rec
+	var rec: Dictionary = _loaded[key]
+	_build_tile_mesh(key)
+	_rebuild_bridge_neighbours(key)
 	_road_total = 0
-	for rec in _loaded.values():
-		_road_total += int(rec["roads"])
+	for r in _loaded.values():
+		_road_total += int(r["roads"])
 	world_detail.on_tiles_changed(_loaded.keys())
 	scenery.on_tiles_changed(_loaded.keys())
+func _edge_info(key: String, features: Array) -> Dictionary:
+	# Only road features near this tile border can join a bridge from a
+	# neighbour, so those are the only context features a neighbour needs.
+	# A bridge counts as crossing a border only when one of its ends sits on
+	# that border (the clipped way continues in the next tile).
+	var empty_sides := {"n": [], "s": [], "e": [], "w": []}
+	var parts: PackedStringArray = key.split("_")
+	if parts.size() != 2:
+		return {"features": [], "side_features": empty_sides, "bridge_sides": {"n": false, "s": false, "e": false, "w": false}}
+	var td: float = tile_manager.tile_degrees
+	var iy := int(parts[0])
+	var ix := int(parts[1])
+	var lon0 := ix * td
+	var lon1 := (ix + 1) * td
+	var lat0 := iy * td
+	var lat1 := (iy + 1) * td
+	var sides := {"n": false, "s": false, "e": false, "w": false}
+	var side_features := {"n": [], "s": [], "e": [], "w": []}
+	var out: Array = []
+	for feature in features:
+		if not (feature is Dictionary):
+			continue
+		var tags = feature.get("tags", {})
+		if not (tags is Dictionary):
+			continue
+		if str(tags.get("highway", "")) == "":
+			continue
+		var geometry: Array = feature.get("geometry", [])
+		if geometry.size() < 2:
+			continue
+		var sn := false
+		var ss := false
+		var se := false
+		var sw := false
+		for g in geometry:
+			if not (g is Dictionary):
+				continue
+			var lat := float(g.get("lat", 0.0))
+			var lon := float(g.get("lon", 0.0))
+			if lat >= lat1 - EDGE_MARGIN_DEG:
+				sn = true
+			if lat <= lat0 + EDGE_MARGIN_DEG:
+				ss = true
+			if lon >= lon1 - EDGE_MARGIN_DEG:
+				se = true
+			if lon <= lon0 + EDGE_MARGIN_DEG:
+				sw = true
+		if not (sn or ss or se or sw):
+			continue
+		out.append(feature)
+		if sn:
+			side_features["n"].append(feature)
+		if ss:
+			side_features["s"].append(feature)
+		if se:
+			side_features["e"].append(feature)
+		if sw:
+			side_features["w"].append(feature)
+		if not RoadShape.is_bridge(tags):
+			continue
+		for g in [geometry[0], geometry[geometry.size() - 1]]:
+			if not (g is Dictionary):
+				continue
+			var lat2 := float(g.get("lat", 0.0))
+			var lon2 := float(g.get("lon", 0.0))
+			if absf(lat2 - lat1) <= EDGE_SNAP_DEG:
+				sides["n"] = true
+			if absf(lat2 - lat0) <= EDGE_SNAP_DEG:
+				sides["s"] = true
+			if absf(lon2 - lon1) <= EDGE_SNAP_DEG:
+				sides["e"] = true
+			if absf(lon2 - lon0) <= EDGE_SNAP_DEG:
+				sides["w"] = true
+	return {"features": out, "side_features": side_features, "bridge_sides": sides}
+func _context_for(key: String) -> Array:
+	var rec: Dictionary = _loaded.get(key, {})
+	if rec.is_empty():
+		return []
+	var context_features: Array = []
+	var iy := int(rec["iy"])
+	var ix := int(rec["ix"])
+	var mine: Dictionary = rec["bridge_sides"]
+	for other_key in _loaded.keys():
+		if other_key == key:
+			continue
+		var other: Dictionary = _loaded[other_key]
+		var oy := int(other["iy"])
+		var ox := int(other["ix"])
+		if absi(oy - iy) > 1 or absi(ox - ix) > 1:
+			continue
+		var theirs: Dictionary = other["bridge_sides"]
+		var their_parts: Dictionary = other["side_features"]
+		if ox < ix and (bool(mine["w"]) or bool(theirs["e"])):
+			context_features.append_array(their_parts["e"])
+		if ox > ix and (bool(mine["e"]) or bool(theirs["w"])):
+			context_features.append_array(their_parts["w"])
+		if oy < iy and (bool(mine["s"]) or bool(theirs["n"])):
+			context_features.append_array(their_parts["n"])
+		if oy > iy and (bool(mine["n"]) or bool(theirs["s"])):
+			context_features.append_array(their_parts["s"])
+	return context_features
+func _build_tile_mesh(key: String) -> void:
+	var rec: Dictionary = _loaded.get(key, {})
+	if rec.is_empty():
+		return
+	if rec["node"] != null:
+		rec["node"].queue_free()
+	road_index.remove_tile(key)
+	traffic.remove_tile(key)
+	var features: Array = rec["features"]
+	var context_features := _context_for(key)
+	var built: Dictionary = TileBuilder.build(features, context_features)
+	var node: Node3D = built["node"]
+	node.name = "Tile_" + key
+	add_child(node)
+	road_index.add_tile(key, features, context_features)
+	traffic.add_tile(key, features, context_features)
+	rec["node"] = node
+	rec["roads"] = int(built["roads"])
+	rec["segments"] = int(built["segments"])
+	rec["triangles"] = int(built.get("triangles", 0))
+	rec["bridges"] = int(built.get("bridges", 0))
+	_loaded[key] = rec
+func _rebuild_bridge_neighbours(new_key: String) -> void:
+	# A loaded tile only needs a rebuild when a bridge runs across the border
+	# it shares with the new tile. Without that the border is unchanged.
+	var rec: Dictionary = _loaded.get(new_key, {})
+	if rec.is_empty():
+		return
+	var iy := int(rec["iy"])
+	var ix := int(rec["ix"])
+	var mine: Dictionary = rec["bridge_sides"]
+	for other_key in _loaded.keys():
+		if other_key == new_key:
+			continue
+		var other: Dictionary = _loaded[other_key]
+		var oy := int(other["iy"])
+		var ox := int(other["ix"])
+		if absi(oy - iy) > 1 or absi(ox - ix) > 1:
+			continue
+		var o_sides: Dictionary = other["bridge_sides"]
+		var crosses := false
+		if oy == iy and ox == ix - 1:
+			crosses = bool(o_sides["e"]) or bool(mine["w"])
+		elif oy == iy and ox == ix + 1:
+			crosses = bool(o_sides["w"]) or bool(mine["e"])
+		elif ox == ix and oy == iy - 1:
+			crosses = bool(o_sides["n"]) or bool(mine["s"])
+		elif ox == ix and oy == iy + 1:
+			crosses = bool(o_sides["s"]) or bool(mine["n"])
+		else:
+			crosses = bool(o_sides["n"]) or bool(o_sides["s"]) or bool(o_sides["e"]) or bool(o_sides["w"]) or bool(mine["n"]) or bool(mine["s"]) or bool(mine["e"]) or bool(mine["w"])
+		if not crosses:
+			continue
+		if not _dirty_rebuild.has(other_key):
+			_dirty_rebuild.append(other_key)
+		_dirty_timer = 0.7
 func _spawn_human_scale(pos: Vector3, heading: float) -> void:
 	if human_scale != null:
 		return
@@ -591,6 +738,20 @@ func _process(delta: float) -> void:
 	_frame_ms_ema = lerpf(_frame_ms_ema, delta * 1000.0, 0.08)
 	if _manifest_ok:
 		_pump_stream()
+	if _stream_wait > 0.0:
+		_stream_wait -= delta
+	if _ring_timer > 0.0:
+		_ring_timer -= delta
+		if _ring_timer <= 0.0:
+			_ring_timer = -1.0
+			_update_streaming(true)
+	if not _dirty_rebuild.is_empty():
+		_dirty_timer -= delta
+		if _dirty_timer <= 0.0 and _stream_pending.is_empty() and _loading.is_empty():
+			var dirty_key: String = str(_dirty_rebuild.pop_front())
+			if _loaded.has(dirty_key):
+				_build_tile_mesh(dirty_key)
+			_dirty_timer = 0.25
 	var throttle: float = hud.throttle_output
 	var steer: float = hud.steer_output
 	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
