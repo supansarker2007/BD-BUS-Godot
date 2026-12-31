@@ -162,6 +162,9 @@ func _enqueue(url: String, cache_path: String, cb: Callable) -> void:
 
 
 func _pump() -> void:
+	# Offline building parts are read straight from the bundled map, so cap the
+	# work per frame: a tile has up to 27 parts and must not stall the frame.
+	var budget := 2
 	while _active < MAX_ACTIVE and not _queue.is_empty():
 		var item: Dictionary = _queue.pop_front()
 		var text := ""
@@ -170,6 +173,9 @@ func _pump() -> void:
 		if text != "":
 			var cb: Callable = item["cb"]
 			cb.call(text)
+			budget -= 1
+			if budget <= 0:
+				return
 			continue
 		_active += 1
 		var req := HTTPRequest.new()

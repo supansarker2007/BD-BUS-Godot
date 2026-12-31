@@ -5,10 +5,10 @@ set -eEuo pipefail
 trap 'rc=$?; echo "::error title=build_apk failed line $LINENO rc $rc::$(tail -c 400 build/export-debug.log 2>/dev/null | tr "\n" "|") $(tail -c 400 build/export-release.log 2>/dev/null | tr "\n" "|") + $(echo "$(head -c 300 build/zip.log 2>/dev/null | tr "\n" "|")")"' ERR
 VERSION="$1"
 CODE="$2"
-# The workflow's historical default may lag the project metadata. When it
-# supplies that old default, follow project.godot so a push publishes 0.16.2.
+# The workflow's historical default may lag the project metadata. Follow
+# project.godot so a push always publishes the version in the repository.
 PROJECT_VERSION="$(sed -n 's/^config\/version="\([^"]*\)"/\1/p' project.godot | head -1)"
-if [ "$VERSION" = "0.16.1" ] && [ -n "$PROJECT_VERSION" ]; then
+if [ -n "$PROJECT_VERSION" ]; then
   VERSION="$PROJECT_VERSION"
 fi
 BUILD_TYPE="${INPUT_BUILD_TYPE:-debug}"
