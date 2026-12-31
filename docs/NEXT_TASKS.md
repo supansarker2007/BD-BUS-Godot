@@ -1,5 +1,12 @@
 # BD BUS — next tasks
 
+## Done in v0.16.7
+- Bridge decks are concrete box girders with lower heights and a 6 m minimum deck width.
+- Parapet collision sits 1.85 m above the deck.
+- Ramps reach full deck height before they cross a ground road.
+- All headless checks 13-20 pass.
+- Still open: on-phone test of driving up the airport ramps.
+
 ## v0.16.3 performance pass
 - Mirror SubViewport is disabled in all chase/top views and updates only every third frame when the active camera is in Driver view and at least one mirror glass is inside the camera frustum.
 - Main NPC steering and road-query simulation runs at 30 Hz, with accumulated frame delta; road surface lookup is cached for 0.5 s per NPC. NPC path samples reuse per-vehicle dictionaries, and despawning iterates backwards instead of allocating a duplicate vehicle array every update.
