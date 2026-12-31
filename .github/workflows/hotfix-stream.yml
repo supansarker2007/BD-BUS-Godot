@@ -1,0 +1,77 @@
+name: Hotfix v0.16.4 boot stream
+
+on:
+  push:
+    branches: [hotfix-v0164]
+    paths:
+      - ".github/workflows/hotfix-stream.yml"
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  hotfix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the hotfix branch
+        uses: actions/checkout@v4
+      - name: Patch main, commit it and start the release build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git checkout -B main origin/main
+          python3 - <<'PY'
+          import os, re
+          p = "scripts/main.gd"
+          s = open(p, encoding="utf-8").read()
+          a = "var _loaded: Dictionary = {}\nvar _loading: Dictionary = {}\n"
+          assert a in s, "vars anchor"
+          if "_stream_pending" not in s:
+              s = s.replace(a, a + "var _stream_pending: Array = []\nvar _stream_pending_keys: Dictionary = {}\n", 1)
+          a = "\t\tif _loaded.has(key) or _loading.has(key) or tile_manager.failed_tiles.has(key):\n\t\t\tcontinue\n\t\t_loading[key] = {\"iy\": k[\"iy\"], \"ix\": k[\"ix\"]}\n\t\ttile_manager.request_tile(key)\n"
+          b = "\t\tif _loaded.has(key) or _loading.has(key) or tile_manager.failed_tiles.has(key) or _stream_pending_keys.has(key):\n\t\t\tcontinue\n\t\t_stream_pending_keys[key] = true\n\t\t_stream_pending.append(key)\n"
+          assert a in s, "request anchor"
+          s = s.replace(a, b, 1)
+          a = "func _on_tile_ready(key: String, features: Array) -> void:\n"
+          pump = "func _pump_stream() -> void:\n\t# Load at most one map tile per frame so the first frame, the splash screen\n\t# and the HUD come up at once even when the whole map is bundled offline.\n\tif _stream_pending.is_empty():\n\t\treturn\n\tvar key: String = str(_stream_pending.pop_front())\n\t_stream_pending_keys.erase(key)\n\tif _loaded.has(key) or _loading.has(key) or tile_manager.failed_tiles.has(key):\n\t\treturn\n\tvar parts: PackedStringArray = key.split(\"_\")\n\tif parts.size() != 2:\n\t\treturn\n\tvar iy := int(parts[0])\n\tvar ix := int(parts[1])\n\tif absi(iy - _current_tile.x) > TILE_RADIUS + 1 or absi(ix - _current_tile.y) > TILE_RADIUS + 1:\n\t\treturn\n\t_loading[key] = {\"iy\": iy, \"ix\": ix}\n\ttile_manager.request_tile(key)\n"
+          assert a in s, "tile_ready anchor"
+          if "func _pump_stream" not in s:
+              s = s.replace(a, pump + a, 1)
+          a = "func _free_all_tiles() -> void:\n"
+          assert a in s, "free_all anchor"
+          if "_stream_pending.clear()" not in s:
+              s = s.replace(a, a + "\t_stream_pending.clear()\n\t_stream_pending_keys.clear()\n", 1)
+          a = "\tif _loaded.is_empty():\n\t\tif not _loading.is_empty():\n\t\t\thud.set_status(\"BD BUS \u00b7 Loading map tiles from the internet ...\")\n\t\telse:\n"
+          b = "\tif _loaded.is_empty():\n\t\tif not _loading.is_empty() or not _stream_pending.is_empty():\n\t\t\thud.set_status(\"BD BUS \u00b7 Loading map ...\")\n\t\telse:\n"
+          assert a in s, "status anchor"
+          s = s.replace(a, b, 1)
+          a = "func _process(delta: float) -> void:\n\t_frame_ms_ema = lerpf(_frame_ms_ema, delta * 1000.0, 0.08)\n"
+          assert a in s, "process anchor"
+          if "_pump_stream()\n\tvar throttle" not in s:
+              s = s.replace(a, a + "\tif _manifest_ok:\n\t\t_pump_stream()\n", 1)
+          open(p, "w", encoding="utf-8").write(s)
+          for path, pat, rep in [
+              ("project.godot", r'^config/version="0\.16\.3"', 'config/version="0.16.4"'),
+              ("export_presets.cfg", r'^version/name="0\.16\.3"', 'version/name="0.16.4"'),
+          ]:
+              t = open(path, encoding="utf-8").read()
+              t2, n = re.subn(pat, rep, t, count=1, flags=re.M)
+              assert n == 1, "version anchor " + path
+              open(path, "w", encoding="utf-8").write(t2)
+          wf = ".github/workflows/android-build.yml"
+          t = open(wf, encoding="utf-8").read()
+          t = t.replace('default: "0.16.3"', 'default: "0.16.4"').replace("github.event.inputs.version || '0.16.3'", "github.event.inputs.version || '0.16.4'")
+          open(wf, "w", encoding="utf-8").write(t)
+          print("hotfix applied")
+          PY
+          rm -f .github/workflows/hotfix-stream.yml
+          git config user.name "Supan"
+          git config user.email "itzsupan@gmail.com"
+          git add -A
+          git commit -m "v0.16.4: load offline map tiles one per frame so the boot splash clears at once" -m "Generated with Freebuff"
+          git push origin HEAD:main
+          gh workflow run android-build.yml --ref main -f version=0.16.4 -f build_type=release
