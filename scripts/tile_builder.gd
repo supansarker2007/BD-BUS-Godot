@@ -6,6 +6,7 @@ const TRUSS_COL := Color(0.46, 0.52, 0.57)
 const PILLAR_COL := Color(0.62, 0.62, 0.60)
 static func build(features: Array, context_features: Array = []) -> Dictionary:
 	var bridge_profiles := RoadShape.bridge_profiles(features, context_features)
+	var ground_corridors := _ground_corridors(features, context_features)
 	var buckets := {}
 	var center_mark := PackedVector3Array()
 	var edge_mark := PackedVector3Array()
@@ -40,11 +41,20 @@ static func build(features: Array, context_features: Array = []) -> Dictionary:
 			var g2: Array = feature.get("geometry", [])
 			if g2.size() < 2:
 				continue
-			var fp := RoadShape.subdivide(RoadShape.ground_pts(g2), 8.0, true)
+			var is_foot_bridge := RoadShape.is_bridge(tags)
+			var fp := PackedVector3Array()
+			if is_foot_bridge:
+				var fb: Dictionary = RoadShape.footbridge_profile(RoadShape.ground_pts(g2), tags)
+				if fb.is_empty():
+					continue
+				fp = fb["pts"]
+			else:
+				fp = RoadShape.subdivide(RoadShape.ground_pts(g2), 8.0, true)
 			if fp.size() < 2:
 				continue
-			for i in fp.size():
-				fp[i].y += 0.05
+			if not is_foot_bridge:
+				for i in fp.size():
+					fp[i].y += 0.05
 			var fl: Array = _edge_lines(fp, 0.9)
 			var lf: PackedVector3Array = fl[0]
 			var rf: PackedVector3Array = fl[1]
@@ -53,8 +63,13 @@ static func build(features: Array, context_features: Array = []) -> Dictionary:
 				var seg_l2 := Vector2(fp[i + 1].x - fp[i].x, fp[i + 1].z - fp[i].z).length()
 				var c2 := _block_color(FOOT_COLOR, absi(hash("%d_%d_%d" % [int(fp[i].x), int(fp[i].z), int(acc2 / 2.0)])), 0.07)
 				_emit_strip(fv, fn, fc, lf[i], rf[i], lf[i + 1], rf[i + 1], c2)
+				if is_foot_bridge:
+					_foot_rail(fv, fn, fc, lf[i], lf[i + 1], TRUSS_COL)
+					_foot_rail(fv, fn, fc, rf[i], rf[i + 1], TRUSS_COL)
 				acc2 += seg_l2
 				foot_count += 1
+			if is_foot_bridge:
+				_foot_pillars(bv, bn, bc, bcol, fp, ground_corridors)
 			continue
 		if not ROAD_CLASSES.has(highway):
 			continue
@@ -108,7 +123,7 @@ static func build(features: Array, context_features: Array = []) -> Dictionary:
 				_add_line(edge_mark, pts, edge_off, 0.13, 0.03, 0.0, 0.0)
 				_add_line(edge_mark, pts, -edge_off, 0.13, 0.03, 0.0, 0.0)
 		if is_b:
-			_add_bridge(bv, bn, bc, pts, half, profile, tags, bcol)
+			_add_bridge(bv, bn, bc, pts, half, profile, tags, bcol, ground_corridors)
 			continue
 		var paved := surface == "asphalt" or surface == "concrete" or surface == "brick"
 		if paved and MAJOR_ROADS.has(highway):
@@ -270,7 +285,7 @@ static func _box_tris(out: PackedVector3Array, c: Vector3, sx: float, sy: float,
 	_tri(Vector3(x0, y1, z1), Vector3(x1, y1, z0), Vector3(x1, y1, z1), out)
 	_tri(Vector3(x0, y0, z0), Vector3(x1, y0, z0), Vector3(x1, y0, z1), out)
 	_tri(Vector3(x0, y0, z0), Vector3(x1, y0, z1), Vector3(x0, y0, z1), out)
-static func _add_bridge(bv: PackedVector3Array, bn: PackedVector3Array, bc: PackedColorArray, pts: PackedVector3Array, half: float, profile: Dictionary, tags: Dictionary, col: PackedVector3Array) -> void:
+static func _add_bridge(bv: PackedVector3Array, bn: PackedVector3Array, bc: PackedColorArray, pts: PackedVector3Array, half: float, profile: Dictionary, tags: Dictionary, col: PackedVector3Array, ground_corridors: Array = []) -> void:
 	var style := RoadShape.bridge_style(tags)
 	var rail_col := BRIDGE_COL
 	var rail_h := 1.25
@@ -306,7 +321,7 @@ static func _add_bridge(bv: PackedVector3Array, bn: PackedVector3Array, bc: Pack
 		var mid_y := (a.y + b.y) * 0.5
 		var gy_mid := RoadShape.ground_y(cx, cz)
 		var clearance := maxf(0.0, mid_y - gy_mid)
-		var thickness := clampf(clearance - 0.02, 0.0, 0.95)
+		var thickness := clampf(clearance - 0.02, 0.0, 1.05)
 		var has_body := thickness > 0.10
 		var slab_col := Color(rail_col.r * 0.84, rail_col.g * 0.84, rail_col.b * 0.84)
 		for side in 2:
@@ -362,16 +377,46 @@ static func _add_bridge(bv: PackedVector3Array, bn: PackedVector3Array, bc: Pack
 		if on_deck and dist >= next_pillar:
 			next_pillar = dist + 22.0
 			var bottom_y := mid_y - maxf(0.55, thickness)
-			var cap_h := 0.55
+			var cap_h := 0.45
 			var gy := RoadShape.ground_y(cx, cz)
 			var ph := bottom_y - cap_h - gy
 			if ph > 0.6:
 				var pw := 1.15 if style != "flyover" else 1.35
-				_vbox(bv, bn, bc, Vector3(cx, gy + ph * 0.5, cz), pw, ph, pw, PILLAR_COL)
-				_box_tris(col, Vector3(cx, gy + ph * 0.5, cz), pw, ph, pw)
 				var pdir := Vector3(b.x - a.x, 0.0, b.z - a.z)
+				var pdir_len := pdir.length()
+				var perp := Vector3(-pdir.z / maxf(pdir_len, 0.001), 0.0, pdir.x / maxf(pdir_len, 0.001))
 				var yaw := atan2(pdir.x, pdir.z)
-				_vbox_rot(bv, bn, bc, Vector3(cx, bottom_y - cap_h * 0.5, cz), (half + 0.35) * 2.0, cap_h, 1.05, yaw, PILLAR_COL)
+				var placed := false
+				var centre := Vector3(cx, 0.0, cz)
+				if not _hits_road(centre, pw * 0.5 + 0.35, ground_corridors):
+					_pillar_col(bv, bn, bc, col, cx, gy, cz, ph, pw)
+					_vbox_rot(bv, bn, bc, Vector3(cx, bottom_y - cap_h * 0.5, cz), (half + 0.35) * 2.0, cap_h, 1.05, yaw, PILLAR_COL)
+					placed = true
+				else:
+					# The column would stand in the lane of the ground road below.
+					# Use a portal frame with columns at the deck edges, or move
+					# the column sideways until it is beside the ground road.
+					var edge_off := maxf(0.0, half - pw * 0.5 - 0.2)
+					var p_pos := centre + perp * edge_off
+					var p_neg := centre - perp * edge_off
+					if edge_off > pw * 0.5 and not _hits_road(p_pos, pw * 0.5 + 0.3, ground_corridors) and not _hits_road(p_neg, pw * 0.5 + 0.3, ground_corridors):
+						_pillar_col(bv, bn, bc, col, p_pos.x, gy, p_pos.z, ph, pw)
+						_pillar_col(bv, bn, bc, col, p_neg.x, gy, p_neg.z, ph, pw)
+						_vbox_rot(bv, bn, bc, Vector3(cx, bottom_y - cap_h * 0.5, cz), edge_off * 2.0 + pw + 0.3, cap_h, 1.05, yaw, PILLAR_COL)
+						placed = true
+					else:
+						var step := 1.0
+						while step <= half and not placed:
+							for sign_off in [1.0, -1.0]:
+								var off := edge_off * 0.0 + step
+								var cand := centre + perp * (off * float(sign_off))
+								if off <= half - pw * 0.3 and not _hits_road(cand, pw * 0.5 + 0.3, ground_corridors):
+									_pillar_col(bv, bn, bc, col, cand.x, gy, cand.z, ph, pw)
+									_vbox_rot(bv, bn, bc, Vector3(cx, bottom_y - cap_h * 0.5, cz), (half + 0.35) * 2.0, cap_h, 1.05, yaw, PILLAR_COL)
+									placed = true
+									break
+							step += 1.0
+					# No clear position under the deck: skip this pillar station.
 		dist += seg
 static func _vbox_rot(v: PackedVector3Array, n: PackedVector3Array, c: PackedColorArray, center: Vector3, sx: float, sy: float, sz: float, yaw: float, col: Color) -> void:
 	var cs := cos(yaw)
@@ -388,3 +433,89 @@ static func _vbox_rot(v: PackedVector3Array, n: PackedVector3Array, c: PackedCol
 	v.append_array(tmpv)
 	n.append_array(tmpn)
 	c.append_array(tmpc)
+
+static func _pillar_col(bv: PackedVector3Array, bn: PackedVector3Array, bc: PackedColorArray, col: PackedVector3Array, x: float, gy: float, z: float, ph: float, pw: float) -> void:
+	var center := Vector3(x, gy + ph * 0.5, z)
+	_vbox(bv, bn, bc, center, pw, ph, pw, PILLAR_COL)
+	_box_tris(col, center, pw, ph, pw)
+
+## Ground road corridors (centre line + half width) used to keep pillars out of
+## driving lanes and to stand foot-overbridge columns beside the road.
+static func _ground_corridors(features: Array, context_features: Array) -> Array:
+	var out: Array = []
+	for source in [context_features, features]:
+		for feature in source:
+			if not (feature is Dictionary):
+				continue
+			var tags = feature.get("tags", {})
+			if not (tags is Dictionary) or RoadShape.is_bridge(tags) or not RoadShape.is_ground_profile_road(tags):
+				continue
+			var geometry: Array = feature.get("geometry", [])
+			if geometry.size() < 2:
+				continue
+			var pts := RoadShape.ground_pts(geometry)
+			var half := Geo.road_width(tags) * 0.5
+			for i in range(pts.size() - 1):
+				out.append({"a": Vector2(pts[i].x, pts[i].z), "b": Vector2(pts[i + 1].x, pts[i + 1].z), "half": half})
+	return out
+
+static func _hits_road(pos: Vector3, radius: float, corridors: Array) -> bool:
+	var p := Vector2(pos.x, pos.z)
+	for c in corridors:
+		var a: Vector2 = c["a"]
+		var b: Vector2 = c["b"]
+		var ab := b - a
+		var t := clampf((p - a).dot(ab) / maxf(ab.length_squared(), 0.0001), 0.0, 1.0)
+		if p.distance_to(a + ab * t) <= float(c["half"]) + radius:
+			return true
+	return false
+
+static func _foot_rail(v: PackedVector3Array, n: PackedVector3Array, c: PackedColorArray, p0: Vector3, p1: Vector3, col: Color) -> void:
+	var dir := Vector3(p1.x - p0.x, 0.0, p1.z - p0.z)
+	var dl := dir.length()
+	if dl < 0.01:
+		return
+	var nrm := Vector3(-dir.z / dl, 0.0, dir.x / dl)
+	var h := 0.95
+	var a := p0
+	var b := p1
+	var a_top := Vector3(p0.x, p0.y + h, p0.z)
+	var b_top := Vector3(p1.x, p1.y + h, p1.z)
+	v.append(a)
+	v.append(a_top)
+	v.append(b_top)
+	v.append(a)
+	v.append(b_top)
+	v.append(b)
+	for k in 6:
+		n.append(nrm)
+		c.append(col)
+
+static func _foot_pillars(bv: PackedVector3Array, bn: PackedVector3Array, bc: PackedColorArray, col: PackedVector3Array, pts: PackedVector3Array, corridors: Array) -> void:
+	var dist := 0.0
+	var next_col := 10.0
+	var total := 0.0
+	for i in range(pts.size() - 1):
+		total += Vector2(pts[i + 1].x - pts[i].x, pts[i + 1].z - pts[i].z).length()
+	for i in range(pts.size() - 1):
+		var a := pts[i]
+		var b := pts[i + 1]
+		var seg := Vector2(b.x - a.x, b.z - a.z).length()
+		if seg < 0.01:
+			continue
+		if dist + seg * 0.5 >= next_col and dist + seg * 0.5 < total - 4.0:
+			next_col = dist + seg * 0.5 + 12.0
+			var mid := Vector3((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, (a.z + b.z) * 0.5)
+			if mid.y - RoadShape.ground_y(mid.x, mid.z) > 1.2:
+				var dir := Vector3(b.x - a.x, 0.0, b.z - a.z).normalized()
+				var perp := Vector3(-dir.z, 0.0, dir.x)
+				var gy := RoadShape.ground_y(mid.x, mid.z)
+				var ph := mid.y - gy
+				var pw := 0.42
+				var offsets := [0.0, 1.5, -1.5, 2.6, -2.6]
+				for off in offsets:
+					var cand := Vector3(mid.x + perp.x * float(off), 0.0, mid.z + perp.z * float(off))
+					if not _hits_road(cand, pw * 0.5 + 0.3, corridors):
+						_pillar_col(bv, bn, bc, col, cand.x, gy, cand.z, ph, pw)
+						break
+		dist += seg
