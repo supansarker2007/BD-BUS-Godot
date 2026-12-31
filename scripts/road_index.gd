@@ -30,6 +30,7 @@ func add_tile(tile_key: String, features: Array, context_features: Array = []) -
 			if profile.is_empty():
 				continue
 			pts = profile["pts"]
+			half = RoadShape.tight_bend_half(pts, RoadShape.bridge_width(tags) * 0.5)
 		else:
 			pts = RoadShape.ground_pts(geometry)
 		if pts.size() < 2:

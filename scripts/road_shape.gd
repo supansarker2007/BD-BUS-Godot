@@ -4,6 +4,9 @@ const ROAD_BASE_Y := 0.09
 const RAMP_MAX := 40.0
 const RAMP_MIN := 10.0
 const RAMP_SLOPE := 0.055
+## Peak approach grade stays drivable (smoothstep peak is 1.5x the base rise/length).
+const MAX_SMOOTH_SLOPE := 0.09
+const MIN_BRIDGE_WIDTH := 6.0
 const MAX_SEG := 14.0
 const MAX_BRIDGE_SEG := 8.0
 static func terrain_height(x: float, z: float) -> float:
@@ -26,12 +29,14 @@ static func layer_of(tags: Dictionary) -> int:
 static func deck_rise(tags: Dictionary) -> float:
 	var layer := layer_of(tags)
 	if layer >= 3:
-		return 10.5
+		return 8.0
 	if layer >= 2:
-		return 9.0
+		return 7.0
 	if layer >= 1:
 		return 5.6
 	return 5.0
+static func bridge_width(tags: Dictionary) -> float:
+	return maxf(Geo.road_width(tags), MIN_BRIDGE_WIDTH)
 static func bridge_style(tags: Dictionary) -> String:
 	var nm := str(tags.get("name", "")).to_lower()
 	if nm.contains("jamuna") or nm.contains("meghna") or nm.contains("padma"):
@@ -139,7 +144,7 @@ static func bridge_profiles(features: Array, context_features: Array = []) -> Di
 		var geometry: Array = feature.get("geometry", [])
 		if geometry.size() < 2:
 			continue
-		if is_bridge(tags):
+		if is_bridge(tags) and is_ground_profile_road(tags):
 			var raw := smooth(ground_pts(geometry), 1)
 			if raw.size() < 2:
 				continue
@@ -241,48 +246,41 @@ static func bridge_profiles(features: Array, context_features: Array = []) -> Di
 		if short_culvert:
 			rise_want = 0.05
 		var ramp_starts: Array = ramp_candidates.duplicate()
-		var base_ramp_length := rise_want / RAMP_SLOPE if rise_want > 0.1 else 0.0
-		var ramp_length_by_start: Dictionary = {}
 		var distances_by_start: Dictionary = {}
-		# Reach full deck height before the first ground-road crossing on each
-		# approach, while keeping the ordinary 5.5% grade where span permits.
-		for candidate_node in ramp_starts:
-			var candidate_dist := _bridge_graph_distances({str(candidate_node): 0.0}, adjacency, records)
-			var nearest_ground := INF
-			if over_ground:
-				for scan_edge_id in component:
-					var scan_edge: Dictionary = records[scan_edge_id]
-					var scan_points: PackedVector3Array = subdivide(scan_edge["raw"], 8.0, true)
-					var local_check := 0.0
-					for sample_i in scan_points.size():
-						if sample_i > 0:
-							local_check += Vector2(scan_points[sample_i].x - scan_points[sample_i - 1].x, scan_points[sample_i].z - scan_points[sample_i - 1].z).length()
-						if _point_over_ground_road_except(scan_points[sample_i], ground_grid, 4.0, landing_ground_ids, landing_positions):
-							var da_ground: float = float(candidate_dist.get(str(scan_edge["a"]), INF))
-							var db_ground: float = float(candidate_dist.get(str(scan_edge["b"]), INF))
-							var source_distance := minf(da_ground + local_check, db_ground + float(scan_edge["length"]) - local_check)
-							nearest_ground = minf(nearest_ground, source_distance)
-			var approach_length := base_ramp_length
-			if over_ground and not is_inf(nearest_ground):
-				approach_length = minf(approach_length, maxf(10.0, nearest_ground - 8.0))
-			ramp_length_by_start[str(candidate_node)] = approach_length
-			distances_by_start[str(candidate_node)] = candidate_dist
-		var rise := rise_want
-		if not short_culvert and not over_ground:
-			var max_distance := 0.0
-			for node_key in adjacency.keys():
-				var nearest_start_distance := INF
-				for start_node in ramp_starts:
-					var start_dist: Dictionary = distances_by_start[str(start_node)]
-					nearest_start_distance = minf(nearest_start_distance, float(start_dist.get(str(node_key), INF)))
-				max_distance = maxf(max_distance, nearest_start_distance)
-			rise = minf(rise_want, max_distance * RAMP_SLOPE)
-			base_ramp_length = rise / RAMP_SLOPE if rise > 0.01 else 0.0
-			for start_node in ramp_starts:
-				ramp_length_by_start[str(start_node)] = minf(float(ramp_length_by_start[str(start_node)]), base_ramp_length)
-		var ramp := base_ramp_length
 		for start_node in ramp_starts:
-			ramp = maxf(ramp, float(ramp_length_by_start[str(start_node)]))
+			distances_by_start[str(start_node)] = _bridge_graph_distances({str(start_node): 0.0}, adjacency, records)
+		var max_distance := 0.0
+		if not ramp_starts.is_empty():
+			for edge_id in component:
+				var edge: Dictionary = records[edge_id]
+				var a_key: String = str(edge["a"])
+				var b_key: String = str(edge["b"])
+				var e_len := float(edge["length"])
+				for frac in [0.0, 0.25, 0.5, 0.75, 1.0]:
+					var nearest_start_distance := INF
+					for start_node in ramp_starts:
+						var start_dist: Dictionary = distances_by_start[str(start_node)]
+						var da: float = float(start_dist.get(a_key, INF)) + e_len * float(frac)
+						var db: float = float(start_dist.get(b_key, INF)) + e_len * (1.0 - float(frac))
+						nearest_start_distance = minf(nearest_start_distance, minf(da, db))
+					if not is_inf(nearest_start_distance):
+						max_distance = maxf(max_distance, nearest_start_distance)
+		# One shared elevation for the chain. Ramps use the full span at a
+		# drivable grade; a span too short for the deck height gets a lower
+		# deck instead of a near-vertical wall.
+		var rise := rise_want
+		if ramp_starts.is_empty():
+			rise = 0.05 if short_culvert else rise_want
+		elif short_culvert:
+			rise = 0.05
+		else:
+			rise = minf(rise_want, max_distance * MAX_SMOOTH_SLOPE)
+		var ramp := 0.0
+		if not ramp_starts.is_empty() and not short_culvert and rise > 0.01:
+			ramp = minf(rise / RAMP_SLOPE, max_distance)
+		var ramp_length_by_start: Dictionary = {}
+		for start_node in ramp_starts:
+			ramp_length_by_start[str(start_node)] = ramp
 		for edge_id in component:
 			var edge: Dictionary = records[edge_id]
 			var raw: PackedVector3Array = edge["raw"]
