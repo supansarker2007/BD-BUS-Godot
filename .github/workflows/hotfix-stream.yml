@@ -25,7 +25,7 @@ jobs:
           git fetch origin main
           git checkout -B main origin/main
           python3 - <<'PY'
-          import os, re
+          import re
           p = "scripts/main.gd"
           s = open(p, encoding="utf-8").read()
           a = "var _loaded: Dictionary = {}\nvar _loading: Dictionary = {}\n"
@@ -62,10 +62,6 @@ jobs:
               t2, n = re.subn(pat, rep, t, count=1, flags=re.M)
               assert n == 1, "version anchor " + path
               open(path, "w", encoding="utf-8").write(t2)
-          wf = ".github/workflows/android-build.yml"
-          t = open(wf, encoding="utf-8").read()
-          t = t.replace('default: "0.16.3"', 'default: "0.16.4"').replace("github.event.inputs.version || '0.16.3'", "github.event.inputs.version || '0.16.4'")
-          open(wf, "w", encoding="utf-8").write(t)
           print("hotfix applied")
           PY
           rm -f .github/workflows/hotfix-stream.yml
