@@ -73,7 +73,7 @@ static func build(features: Array, context_features: Array = []) -> Dictionary:
 			if profile.is_empty():
 				continue
 			pts = profile["pts"]
-			half = RoadShape.tight_bend_half(pts, half)
+			half = RoadShape.tight_bend_half(pts, RoadShape.bridge_width(tags) * 0.5)
 			profile["half"] = half
 			bridge_count += 1
 		else:
@@ -273,24 +273,26 @@ static func _box_tris(out: PackedVector3Array, c: Vector3, sx: float, sy: float,
 static func _add_bridge(bv: PackedVector3Array, bn: PackedVector3Array, bc: PackedColorArray, pts: PackedVector3Array, half: float, profile: Dictionary, tags: Dictionary, col: PackedVector3Array) -> void:
 	var style := RoadShape.bridge_style(tags)
 	var rail_col := BRIDGE_COL
-	var rail_h := 0.85
+	var rail_h := 1.25
 	if style == "flyover":
 		rail_col = FLYOVER_COL
-		rail_h = 1.0
+		rail_h = 1.35
 	elif style == "truss":
 		rail_col = TRUSS_COL
 		rail_h = 0.5
+	# The bus body box starts about 1.25 m above the deck, so the solid rail
+	# collider must reach above that height even when the rail looks lower.
+	var col_h := 1.85
 	var lines: Array = _edge_lines(pts, half + 0.16)
 	var lside: PackedVector3Array = lines[0]
 	var rside: PackedVector3Array = lines[1]
 	var deck_from := float(profile["deck_from"])
 	var deck_to := float(profile["deck_to"])
-	var ramp := float(profile["ramp"])
-	var l2 := float(profile["length"]) + 2.0 * ramp
 	var dist := 0.0
 	var next_pillar := deck_from + 8.0
 	var next_post := deck_from
 	var up := Vector3.UP
+	var down := Vector3.DOWN
 	for i in pts.size() - 1:
 		var a := pts[i]
 		var b := pts[i + 1]
@@ -299,6 +301,14 @@ static func _add_bridge(bv: PackedVector3Array, bn: PackedVector3Array, bc: Pack
 			continue
 		var mid := dist + seg * 0.5
 		var on_deck := mid >= deck_from and mid <= deck_to
+		var cx := (a.x + b.x) * 0.5
+		var cz := (a.z + b.z) * 0.5
+		var mid_y := (a.y + b.y) * 0.5
+		var gy_mid := RoadShape.ground_y(cx, cz)
+		var clearance := maxf(0.0, mid_y - gy_mid)
+		var thickness := clampf(clearance - 0.02, 0.0, 0.95)
+		var has_body := thickness > 0.10
+		var slab_col := Color(rail_col.r * 0.84, rail_col.g * 0.84, rail_col.b * 0.84)
 		for side in 2:
 			var e0: Vector3 = lside[i] if side == 0 else rside[i]
 			var e1: Vector3 = lside[i + 1] if side == 0 else rside[i + 1]
@@ -312,15 +322,24 @@ static func _add_bridge(bv: PackedVector3Array, bn: PackedVector3Array, bc: Pack
 			var nx := -dir.z / dl
 			var nz := dir.x / dl
 			var inw := Vector3(-nx, 0.0, -nz) if side == 0 else Vector3(nx, 0.0, nz)
+			var outw := -inw
 			var p0 := e0
 			var p1 := e1
 			var c2 := Color(rail_col.r * 0.9, rail_col.g * 0.9, rail_col.b * 0.9)
 			_bquad(bv, bn, bc, Vector3(p0.x, p0.y, p0.z), Vector3(p0.x, p0.y + y_top, p0.z), Vector3(p1.x, p1.y + y_top, p1.z), Vector3(p1.x, p1.y, p1.z), inw, rail_col)
-			_tri(Vector3(p0.x, p0.y, p0.z), Vector3(p0.x, p0.y + y_top, p0.z), Vector3(p1.x, p1.y + y_top, p1.z), col)
-			_tri(Vector3(p0.x, p0.y, p0.z), Vector3(p1.x, p1.y + y_top, p1.z), Vector3(p1.x, p1.y, p1.z), col)
-			_bquad(bv, bn, bc, Vector3(p0.x, p0.y + y_top, p0.z), Vector3(p0.x + nx * 0.35, p0.y + y_top, p0.z + nz * 0.35), Vector3(p1.x + nx * 0.35, p1.y + y_top, p1.z + nz * 0.35), Vector3(p1.x, p1.y + y_top, p1.z), up, c2)
-			if on_deck:
-				_bquad(bv, bn, bc, Vector3(p0.x, p0.y - 0.85, p0.z), Vector3(p0.x, p0.y, p0.z), Vector3(p1.x, p1.y, p1.z), Vector3(p1.x, p1.y - 0.85, p1.z), inw, c2)
+			_bquad(bv, bn, bc, Vector3(p0.x, p0.y, p0.z), Vector3(p0.x, p0.y + y_top, p0.z), Vector3(p0.x + outw.x * 0.30, p0.y + y_top, p0.z + outw.z * 0.30), Vector3(p0.x + outw.x * 0.30, p0.y, p0.z + outw.z * 0.30), outw, c2)
+			_bquad(bv, bn, bc, Vector3(p0.x, p0.y, p0.z), Vector3(p1.x, p1.y, p1.z), Vector3(p1.x + outw.x * 0.30, p1.y, p1.z + outw.z * 0.30), Vector3(p0.x + outw.x * 0.30, p0.y, p0.z + outw.z * 0.30), outw, c2)
+			_bquad(bv, bn, bc, Vector3(p0.x, p0.y + y_top, p0.z), Vector3(p0.x + outw.x * 0.30, p0.y + y_top, p0.z + outw.z * 0.30), Vector3(p1.x + outw.x * 0.30, p1.y + y_top, p1.z + outw.z * 0.30), Vector3(p1.x, p1.y + y_top, p1.z), up, c2)
+			_tri(Vector3(p0.x, p0.y, p0.z), Vector3(p0.x, p0.y + col_h, p0.z), Vector3(p1.x, p1.y + col_h, p1.z), col)
+			_tri(Vector3(p0.x, p0.y, p0.z), Vector3(p1.x, p1.y + col_h, p1.z), Vector3(p1.x, p1.y, p1.z), col)
+			if has_body:
+				_bquad(bv, bn, bc, Vector3(p0.x, p0.y - thickness, p0.z), Vector3(p0.x, p0.y, p0.z), Vector3(p1.x, p1.y, p1.z), Vector3(p1.x, p1.y - thickness, p1.z), inw, slab_col)
+		if has_body:
+			var l0: Vector3 = lside[i]
+			var l1: Vector3 = lside[i + 1]
+			var r0: Vector3 = rside[i]
+			var r1: Vector3 = rside[i + 1]
+			_bquad(bv, bn, bc, Vector3(l0.x, l0.y - thickness, l0.z), Vector3(l1.x, l1.y - thickness, l1.z), Vector3(r1.x, r1.y - thickness, r1.z), Vector3(r0.x, r0.y - thickness, r0.z), down, slab_col)
 		if on_deck and style == "truss":
 			if dist >= next_post:
 				next_post = dist + 6.0
@@ -342,15 +361,17 @@ static func _add_bridge(bv: PackedVector3Array, bn: PackedVector3Array, bc: Pack
 					_vbox_rot(bv, bn, bc, Vector3(mx, my, mz), 0.30, 0.42, dl2 + 0.2, yaw, TRUSS_COL)
 		if on_deck and dist >= next_pillar:
 			next_pillar = dist + 22.0
-			var cx := (a.x + b.x) * 0.5
-			var cz := (a.z + b.z) * 0.5
-			var cy := (a.y + b.y) * 0.5 - 0.5
+			var bottom_y := mid_y - maxf(0.55, thickness)
+			var cap_h := 0.55
 			var gy := RoadShape.ground_y(cx, cz)
-			var ph := cy - gy
+			var ph := bottom_y - cap_h - gy
 			if ph > 0.6:
-				var pw := 1.0 if style != "flyover" else 1.15
+				var pw := 1.15 if style != "flyover" else 1.35
 				_vbox(bv, bn, bc, Vector3(cx, gy + ph * 0.5, cz), pw, ph, pw, PILLAR_COL)
 				_box_tris(col, Vector3(cx, gy + ph * 0.5, cz), pw, ph, pw)
+				var pdir := Vector3(b.x - a.x, 0.0, b.z - a.z)
+				var yaw := atan2(pdir.x, pdir.z)
+				_vbox_rot(bv, bn, bc, Vector3(cx, bottom_y - cap_h * 0.5, cz), (half + 0.35) * 2.0, cap_h, 1.05, yaw, PILLAR_COL)
 		dist += seg
 static func _vbox_rot(v: PackedVector3Array, n: PackedVector3Array, c: PackedColorArray, center: Vector3, sx: float, sy: float, sz: float, yaw: float, col: Color) -> void:
 	var cs := cos(yaw)

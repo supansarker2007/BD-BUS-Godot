@@ -58,6 +58,16 @@ func _run() -> void:
 			var npc_b: PackedVector3Array = traffic._ways[1]["pts"]
 			traffic_joint_ok = absf(npc_a[npc_a.size() - 1].y - npc_b[0].y) < 0.1 and npc_a[npc_a.size() - 1].y - RoadShape.ground_y(200.0, 0.0) >= 5.5
 		check(traffic_joint_ok, "NPC traffic way profiles preserve the same continuous elevated bridge deck")
+		var max_grade := 0.0
+		for prof in [profiles[0], profiles[1]]:
+			var gpts: PackedVector3Array = prof["pts"]
+			for gi in range(gpts.size() - 1):
+				var run := Vector2(gpts[gi + 1].x - gpts[gi].x, gpts[gi + 1].z - gpts[gi].z).length()
+				if run > 0.05:
+					max_grade = maxf(max_grade, absf(gpts[gi + 1].y - gpts[gi].y) / run)
+		check(max_grade > 0.0 and max_grade <= 0.16, "bridge approach ramps stay at a drivable grade (max %.3f)" % max_grade)
+		var widths := RoadShape.bridge_width({"highway": "motorway_link"})
+		check(widths >= RoadShape.MIN_BRIDGE_WIDTH, "single-lane flyover links get a bus-wide deck")
 		traffic.free()
 
 	var culvert := [_road([[300.0, 0.0], [310.0, 0.0]], {"highway": "tertiary", "bridge": "yes", "layer": "1"})]
