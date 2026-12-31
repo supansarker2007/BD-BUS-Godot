@@ -206,7 +206,7 @@ func _run() -> void:
 			for ep in [bridge_pts[0], bridge_pts[bridge_pts.size() - 1]]:
 				if int(bridge_endpoint_counts.get(RoadShape._bridge_node_key(ep), 0)) > 1:
 					continue
-				# All free bridge-chain terminals have a 10 m ramp approach,
+				# All free bridge-chain terminals are landing approaches,
 				# including ends without a ground-road endpoint connection.
 				landing_positions.append(ep)
 				for ground_end in ground_ends:
@@ -218,6 +218,8 @@ func _run() -> void:
 			var ppts: PackedVector3Array = profile["pts"]
 			if ppts.size() < 2:
 				continue
+			var btags = features[int(profile_id)].get("tags", {})
+			var bhalf: float = RoadShape.tight_bend_half(ppts, RoadShape.bridge_width(btags) * 0.5)
 			for ep_index in [0, ppts.size() - 1]:
 				var ep: Vector3 = ppts[ep_index]
 				var nk := RoadShape._bridge_node_key(ep)
@@ -240,17 +242,32 @@ func _run() -> void:
 						all_landing_ends_ok = false
 				elif not on_border and ep.y - RoadShape.ground_y(ep.x, ep.z) > 0.9:
 					all_landing_ends_ok = false
-			for p in ppts:
+			var ramp_a := float(profile.get("ramp_a", 0.0))
+			var ramp_b := float(profile.get("ramp_b", 0.0))
+			var total_pts_len := 0.0
+			for gi in range(ppts.size() - 1):
+				total_pts_len += Vector2(ppts[gi + 1].x - ppts[gi].x, ppts[gi + 1].z - ppts[gi].z).length()
+			var along := 0.0
+			for pi in ppts.size():
+				var p: Vector3 = ppts[pi]
+				if pi > 0:
+					along += Vector2(ppts[pi].x - ppts[pi - 1].x, ppts[pi].z - ppts[pi - 1].z).length()
+				# Approach ramps are allowed to descend to grade. The clearance
+				# rule covers the full-height deck span and the landing junction.
+				if along <= ramp_a + RoadShape.LANDING_ZONE or total_pts_len - along <= ramp_b + RoadShape.LANDING_ZONE:
+					continue
 				var near_landing := false
 				for landing in landing_positions:
 					var lp: Vector3 = landing
-					if Vector2(p.x - lp.x, p.z - lp.z).length() <= 10.0:
+					if Vector2(p.x - lp.x, p.z - lp.z).length() <= RoadShape.LANDING_ZONE:
 						near_landing = true
 						break
 				if near_landing:
 					continue
 				for seg in ground:
-					if _dist_to_segment(p, seg["a"], seg["b"]) <= float(seg["half"]) + 4.0:
+					# Only a ground road whose driving lane passes under the deck
+					# needs clearance. A parallel road beside the ramp does not.
+					if _dist_to_segment(p, seg["a"], seg["b"]) <= bhalf - 0.25:
 						if p.y - RoadShape.ground_y(p.x, p.z) < 5.5:
 							all_clearance_ok = false
 		for i in profiles.keys():
