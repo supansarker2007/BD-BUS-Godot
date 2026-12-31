@@ -6,6 +6,9 @@ const RAMP_MIN := 10.0
 const RAMP_SLOPE := 0.055
 ## Peak approach grade stays drivable (smoothstep peak is 1.5x the base rise/length).
 const MAX_SMOOTH_SLOPE := 0.09
+## Approach zone around each ramp end. Ground roads that cross inside it are
+## part of the landing junction and the ramp may still be at low height there.
+const LANDING_ZONE := 24.0
 const MIN_BRIDGE_WIDTH := 6.0
 const MAX_SEG := 14.0
 const MAX_BRIDGE_SEG := 8.0
@@ -33,8 +36,8 @@ static func deck_rise(tags: Dictionary) -> float:
 	if layer >= 2:
 		return 7.5
 	if layer >= 1:
-		return 6.2
-	return 5.8
+		return 7.0
+	return 6.5
 static func bridge_width(tags: Dictionary) -> float:
 	return maxf(Geo.road_width(tags), MIN_BRIDGE_WIDTH)
 static func bridge_style(tags: Dictionary) -> String:
@@ -153,7 +156,7 @@ static func bridge_profiles(features: Array, context_features: Array = []) -> Di
 				continue
 			var a := _bridge_node_key(raw[0])
 			var b := _bridge_node_key(raw[raw.size() - 1])
-			records[fi] = {"raw": raw, "tags": tags, "a": a, "b": b, "length": length}
+			records[fi] = {"raw": raw, "tags": tags, "a": a, "b": b, "length": length, "half": maxf(bridge_width(tags) * 0.5, 0.5)}
 			node_positions[a] = raw[0]
 			node_positions[b] = raw[raw.size() - 1]
 			if not adjacency.has(a):
@@ -229,18 +232,28 @@ static func bridge_profiles(features: Array, context_features: Array = []) -> Di
 		var total_len := 0.0
 		var rise_want := 0.0
 		var over_ground := false
+		# Sample each edge once at 4 m and keep the arc positions where a
+		# ground road passes under the deck footprint.
+		var edge_crossings: Dictionary = {}
 		for edge_id in component:
 			var edge: Dictionary = records[edge_id]
 			total_len += float(edge["length"])
 			rise_want = maxf(rise_want, deck_rise(edge["tags"]))
 			var raw: PackedVector3Array = edge["raw"]
-			var clearance_samples := subdivide(raw, 8.0, true)
-			for sample in clearance_samples:
-				if _point_over_ground_road_except(sample, ground_grid, 4.0, landing_ground_ids, landing_positions):
-					over_ground = true
-					break
+			var edge_half: float = float(edge.get("half", 3.0))
+			var scan_points: PackedVector3Array = subdivide(raw, 4.0, true)
+			var crossings: Array = []
+			var scan_dist := 0.0
+			for sample_i in scan_points.size():
+				if sample_i > 0:
+					scan_dist += Vector2(scan_points[sample_i].x - scan_points[sample_i - 1].x, scan_points[sample_i].z - scan_points[sample_i - 1].z).length()
+				if _crosses_ground_road(scan_points[sample_i], ground_grid, edge_half, landing_ground_ids, landing_positions):
+					crossings.append(scan_dist)
+			edge_crossings[edge_id] = crossings
+			if not crossings.is_empty():
+				over_ground = true
 		if over_ground:
-			rise_want = maxf(rise_want, 5.6)
+			rise_want = maxf(rise_want, 7.0)
 		# Tiny culverts stay almost flush and do not get a visible approach ramp.
 		var short_culvert := total_len < 20.0 and not over_ground
 		if short_culvert:
@@ -290,18 +303,23 @@ static func bridge_profiles(features: Array, context_features: Array = []) -> Di
 				var nearest_ground := INF
 				for scan_edge_id in component:
 					var scan_edge: Dictionary = records[scan_edge_id]
-					var scan_points: PackedVector3Array = subdivide(scan_edge["raw"], MAX_BRIDGE_SEG, true)
-					var local_check := 0.0
-					for sample_i in scan_points.size():
-						if sample_i > 0:
-							local_check += Vector2(scan_points[sample_i].x - scan_points[sample_i - 1].x, scan_points[sample_i].z - scan_points[sample_i - 1].z).length()
-						if _point_over_ground_road_except(scan_points[sample_i], ground_grid, 4.0, landing_ground_ids, landing_positions):
-							var da_ground: float = float(candidate_dist.get(str(scan_edge["a"]), INF))
-							var db_ground: float = float(candidate_dist.get(str(scan_edge["b"]), INF))
-							var source_distance := minf(da_ground + local_check, db_ground + float(scan_edge["length"]) - local_check)
-							nearest_ground = minf(nearest_ground, source_distance)
+					var crossings: Array = edge_crossings.get(scan_edge_id, [])
+					if crossings.is_empty():
+						continue
+					var da_ground: float = float(candidate_dist.get(str(scan_edge["a"]), INF))
+					var db_ground: float = float(candidate_dist.get(str(scan_edge["b"]), INF))
+					var edge_len: float = float(scan_edge["length"])
+					for local_check in crossings:
+						var source_distance := minf(da_ground + float(local_check), db_ground + edge_len - float(local_check))
+						nearest_ground = minf(nearest_ground, source_distance)
 				if not is_inf(nearest_ground):
-					ramp_length_by_start[str(candidate_node)] = minf(float(ramp_length_by_start[str(candidate_node)]), maxf(10.0, nearest_ground - 8.0))
+					# Shorten the ramp only when it can still reach full height at a
+					# drivable grade. A ground road that lies closer than that is
+					# beside the approach, not under the full-height deck.
+					var drivable_min := rise * 1.5 / MAX_SMOOTH_SLOPE
+					var clear_length := nearest_ground - 8.0
+					if clear_length >= drivable_min:
+						ramp_length_by_start[str(candidate_node)] = minf(float(ramp_length_by_start[str(candidate_node)]), clear_length)
 		for edge_id in component:
 			var edge: Dictionary = records[edge_id]
 			var raw: PackedVector3Array = edge["raw"]
@@ -333,6 +351,8 @@ static func bridge_profiles(features: Array, context_features: Array = []) -> Di
 				"pts": out, "ramp": ramp, "rise": rise, "length": float(edge["length"]),
 				"deck_from": float(ramp_length_by_start.get(a_key, 0.0)) if ramp_starts.has(a_key) else 0.0,
 				"deck_to": float(edge["length"]) - float(ramp_length_by_start.get(b_key, 0.0)) if ramp_starts.has(b_key) else float(edge["length"]),
+				"ramp_a": float(ramp_length_by_start.get(a_key, 0.0)) if ramp_starts.has(a_key) else 0.0,
+				"ramp_b": float(ramp_length_by_start.get(b_key, 0.0)) if ramp_starts.has(b_key) else 0.0,
 				"chain_length": total_len, "over_ground": over_ground,
 				"ramp_start_a": ramp_starts.has(a_key), "ramp_start_b": ramp_starts.has(b_key),
 			}
@@ -393,6 +413,30 @@ static func bridge_profile(pts: PackedVector3Array, tags: Dictionary) -> Diction
 		out.append(p)
 	return {"pts": out, "ramp": ramp, "rise": rise, "length": length, "deck_from": ramp, "deck_to": length - ramp}
 
+## Elevated foot overbridge profile: deck at full bridge height in the middle so
+## buses pass under it, with short stair-like ramps that land at grade.
+static func footbridge_profile(pts: PackedVector3Array, tags: Dictionary) -> Dictionary:
+	var dense := subdivide(pts, MAX_BRIDGE_SEG, true)
+	var length := _polyline_length(dense)
+	if length < 2.0:
+		return {}
+	var rise := maxf(deck_rise(tags), 6.0)
+	if length < 12.0:
+		rise = minf(rise, maxf(0.05, length * 0.45))
+	var ramp := minf(rise / 0.07, length * 0.42)
+	if ramp < 0.5:
+		ramp = length * 0.42
+	var out := PackedVector3Array()
+	var dist := 0.0
+	for i in dense.size():
+		if i > 0:
+			dist += Vector2(dense[i].x - dense[i - 1].x, dense[i].z - dense[i - 1].z).length()
+		var p := dense[i]
+		var h := rise * minf(smoothstep(0.0, ramp, dist), smoothstep(0.0, ramp, length - dist))
+		p.y = ground_y(p.x, p.z) + h
+		out.append(p)
+	return {"pts": out, "rise": rise, "ramp": ramp, "length": length}
+
 static func _polyline_length(pts: PackedVector3Array) -> float:
 	var length := 0.0
 	for i in range(pts.size() - 1):
@@ -407,6 +451,32 @@ static func _point_segment_distance(p: Vector3, a: Vector3, b: Vector3) -> float
 	var ap := Vector2(p.x - a.x, p.z - a.z)
 	var t := clampf(ap.dot(ab) / maxf(ab.length_squared(), 0.0001), 0.0, 1.0)
 	return Vector2(p.x, p.z).distance_to(Vector2(a.x, a.z) + ab * t)
+
+## True when the ground road's driving lane passes under the deck footprint.
+## A parallel service road that only touches the deck edge is not under it.
+static func _crosses_ground_road(p: Vector3, ground_grid: Dictionary, bridge_half: float, excluded_features: Dictionary, landing_positions: Array = []) -> bool:
+	var cell := Vector2i(int(floor(p.x / 64.0)), int(floor(p.z / 64.0)))
+	for seg in ground_grid.get(cell, []):
+		if excluded_features.has(int(seg.get("feature", -1))):
+			var near_landing := false
+			for landing in landing_positions:
+				var lp: Vector3 = landing
+				if Vector2(p.x - lp.x, p.z - lp.z).length() <= 10.0:
+					near_landing = true
+					break
+			if near_landing:
+				continue
+		var a: Vector3 = seg["a"]
+		var b: Vector3 = seg["b"]
+		if _point_segment_distance(p, a, b) <= maxf(0.5, bridge_half - 0.25):
+			# A crossing inside the ramp approach zone belongs to the junction
+			# the ramp lands in, not to the full-height deck span.
+			for landing in landing_positions:
+				var lp: Vector3 = landing
+				if Vector2(p.x - lp.x, p.z - lp.z).length() <= LANDING_ZONE:
+					return false
+			return true
+	return false
 
 static func _point_over_ground_road(p: Vector3, ground_grid: Dictionary, extra: float) -> bool:
 	var cell := Vector2i(int(floor(p.x / 64.0)), int(floor(p.z / 64.0)))
