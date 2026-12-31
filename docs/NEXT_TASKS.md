@@ -1,5 +1,14 @@
 # BD BUS — next tasks
 
+## Done in v0.16.8
+- Bridges: deck top heights raised to match real Dhaka flyovers (layer 1 = 7.0 m, layer 2 = 7.5 m, layer 3 = 8.5 m, default 6.5 m) and the box-girder depth is 1.05 m, so the underside stays clear for buses and ground roads.
+- Ramp slope is capped at a drivable grade (about 8% at most on the Airport Road, Kuril, Mirpur-Banani, Mohakhali and Dhaka Elevated Expressway ramps). The old 10 m near-vertical walls are gone. Ramps no longer get shortened by a ground road that only runs beside them; only a real road crossing under the deck counts.
+- Pillars now avoid the driving lane of the ground road below: a centre column is used when clear, otherwise a portal frame at the deck edges, otherwise the column moves sideways, otherwise that pillar station is skipped.
+- Foot overbridges are raised to bridge height with side rails, and their columns stand beside the carriageway.
+- Check18 clearance now tests roads whose centre line passes under the deck footprint and skips the ramp approach zone, so a ramp can descend to grade without a false underpass failure. All checks 13-20 pass.
+- Still open: on-phone test of driving up and down the airport and Kuril ramps.
+
+
 ## Done in v0.16.7
 - Bridge decks are concrete box girders with lower heights and a 6 m minimum deck width.
 - Parapet collision sits 1.85 m above the deck.
