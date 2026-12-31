@@ -17,6 +17,8 @@ var _door_open := false
 var _current_tile := Vector2i(-9999, -9999)
 var _loaded: Dictionary = {}
 var _loading: Dictionary = {}
+var _stream_pending: Array = []
+var _stream_pending_keys: Dictionary = {}
 var _road_total := 0
 var _stream_timer := 0.0
 var _hud_timer := 0.0
@@ -222,6 +224,8 @@ func _city_from_pos(pos: Vector3) -> String:
 			best = str(c["name"])
 	return best
 func _free_all_tiles() -> void:
+	_stream_pending.clear()
+	_stream_pending_keys.clear()
 	for key in _loaded.keys():
 		var rec: Dictionary = _loaded[key]
 		_road_total -= int(rec["roads"])
@@ -318,10 +322,10 @@ func _update_streaming(force: bool) -> void:
 	keys.sort_custom(func(a, b): return a["d"] < b["d"])
 	for k in keys:
 		var key := "%d_%d" % [k["iy"], k["ix"]]
-		if _loaded.has(key) or _loading.has(key) or tile_manager.failed_tiles.has(key):
+		if _loaded.has(key) or _loading.has(key) or tile_manager.failed_tiles.has(key) or _stream_pending_keys.has(key):
 			continue
-		_loading[key] = {"iy": k["iy"], "ix": k["ix"]}
-		tile_manager.request_tile(key)
+		_stream_pending_keys[key] = true
+		_stream_pending.append(key)
 	for key in _loaded.keys():
 		var rec: Dictionary = _loaded[key]
 		if absi(rec["iy"] - iy) > TILE_RADIUS + 1 or absi(rec["ix"] - ix) > TILE_RADIUS + 1:
@@ -336,6 +340,24 @@ func _update_streaming(force: bool) -> void:
 		world_detail.on_tiles_changed(_loaded.keys())
 		scenery.on_tiles_changed(_loaded.keys())
 	_refresh_status()
+func _pump_stream() -> void:
+	# Load at most one map tile per frame so the first frame, the splash screen
+	# and the HUD come up at once even when the whole map is bundled offline.
+	if _stream_pending.is_empty():
+		return
+	var key: String = str(_stream_pending.pop_front())
+	_stream_pending_keys.erase(key)
+	if _loaded.has(key) or _loading.has(key) or tile_manager.failed_tiles.has(key):
+		return
+	var parts: PackedStringArray = key.split("_")
+	if parts.size() != 2:
+		return
+	var iy := int(parts[0])
+	var ix := int(parts[1])
+	if absi(iy - _current_tile.x) > TILE_RADIUS + 1 or absi(ix - _current_tile.y) > TILE_RADIUS + 1:
+		return
+	_loading[key] = {"iy": iy, "ix": ix}
+	tile_manager.request_tile(key)
 func _on_tile_ready(key: String, features: Array) -> void:
 	if not _boot_first_tile_printed:
 		_boot_first_tile_printed = true
@@ -478,8 +500,8 @@ func _refresh_status() -> void:
 		hud.set_status("BD BUS · Loading map ... check internet connection")
 		return
 	if _loaded.is_empty():
-		if not _loading.is_empty():
-			hud.set_status("BD BUS · Loading map tiles from the internet ...")
+		if not _loading.is_empty() or not _stream_pending.is_empty():
+			hud.set_status("BD BUS · Loading map ...")
 		else:
 			hud.set_status("BD BUS · Map error: cannot load tiles. Check internet. Retrying ...")
 		return
@@ -567,6 +589,8 @@ func _find_start_on_roads(features: Array, target: Vector2) -> Dictionary:
 	return best if not best.is_empty() else fallback
 func _process(delta: float) -> void:
 	_frame_ms_ema = lerpf(_frame_ms_ema, delta * 1000.0, 0.08)
+	if _manifest_ok:
+		_pump_stream()
 	var throttle: float = hud.throttle_output
 	var steer: float = hud.steer_output
 	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
