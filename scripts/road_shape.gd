@@ -29,12 +29,12 @@ static func layer_of(tags: Dictionary) -> int:
 static func deck_rise(tags: Dictionary) -> float:
 	var layer := layer_of(tags)
 	if layer >= 3:
-		return 8.0
+		return 8.5
 	if layer >= 2:
-		return 7.0
+		return 7.5
 	if layer >= 1:
-		return 5.6
-	return 5.0
+		return 6.2
+	return 5.8
 static func bridge_width(tags: Dictionary) -> float:
 	return maxf(Geo.road_width(tags), MIN_BRIDGE_WIDTH)
 static func bridge_style(tags: Dictionary) -> String:
@@ -273,6 +273,8 @@ static func bridge_profiles(features: Array, context_features: Array = []) -> Di
 			rise = 0.05 if short_culvert else rise_want
 		elif short_culvert:
 			rise = 0.05
+		elif over_ground:
+			rise = rise_want
 		else:
 			rise = minf(rise_want, max_distance * MAX_SMOOTH_SLOPE)
 		var ramp := 0.0
@@ -281,6 +283,25 @@ static func bridge_profiles(features: Array, context_features: Array = []) -> Di
 		var ramp_length_by_start: Dictionary = {}
 		for start_node in ramp_starts:
 			ramp_length_by_start[str(start_node)] = ramp
+		# A ramp must reach full deck height before the first ground road it crosses.
+		if over_ground and not short_culvert:
+			for candidate_node in ramp_starts:
+				var candidate_dist: Dictionary = distances_by_start[str(candidate_node)]
+				var nearest_ground := INF
+				for scan_edge_id in component:
+					var scan_edge: Dictionary = records[scan_edge_id]
+					var scan_points: PackedVector3Array = subdivide(scan_edge["raw"], MAX_BRIDGE_SEG, true)
+					var local_check := 0.0
+					for sample_i in scan_points.size():
+						if sample_i > 0:
+							local_check += Vector2(scan_points[sample_i].x - scan_points[sample_i - 1].x, scan_points[sample_i].z - scan_points[sample_i - 1].z).length()
+						if _point_over_ground_road_except(scan_points[sample_i], ground_grid, 4.0, landing_ground_ids, landing_positions):
+							var da_ground: float = float(candidate_dist.get(str(scan_edge["a"]), INF))
+							var db_ground: float = float(candidate_dist.get(str(scan_edge["b"]), INF))
+							var source_distance := minf(da_ground + local_check, db_ground + float(scan_edge["length"]) - local_check)
+							nearest_ground = minf(nearest_ground, source_distance)
+				if not is_inf(nearest_ground):
+					ramp_length_by_start[str(candidate_node)] = minf(float(ramp_length_by_start[str(candidate_node)]), maxf(10.0, nearest_ground - 8.0))
 		for edge_id in component:
 			var edge: Dictionary = records[edge_id]
 			var raw: PackedVector3Array = edge["raw"]
