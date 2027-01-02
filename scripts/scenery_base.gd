@@ -40,6 +40,8 @@ var _scenery_dirty := true
 var _tree_collider: StaticBody3D = null
 var _tree_shapes := 0
 var _shops_built := 0
+var _building := false
+var _tree_col_pts: Array = []
 var _night := 0.0
 var _gfx_trees := 1
 var _m_land: StandardMaterial3D
@@ -323,18 +325,12 @@ func _add_tree(tv: PackedVector3Array, tn: PackedVector3Array, tc: PackedColorAr
 		for k in 6:
 			tn.append(nm)
 			tc.append(green if k < 3 else dark)
-	if _tree_collider != null and _tree_shapes < TREE_COLLISION_MAX:
+	if _tree_shapes < TREE_COLLISION_MAX:
 		var cdx := x - _scenery_center.x
 		var cdz := z - _scenery_center.z
 		if cdx * cdx + cdz * cdz <= TREE_COLLISION_RADIUS * TREE_COLLISION_RADIUS:
 			_tree_shapes += 1
-			var cs := CollisionShape3D.new()
-			var cyl := CylinderShape3D.new()
-			cyl.radius = 0.24
-			cyl.height = 2.4
-			cs.shape = cyl
-			cs.position = Vector3(x, 1.25, z)
-			_tree_collider.add_child(cs)
+			_tree_col_pts.append(Vector3(x, 0.0, z))
 func _add_shop(v: PackedVector3Array, n: PackedVector3Array, c: PackedColorArray, sv: PackedVector3Array, sn: PackedVector3Array, sc: PackedColorArray, x: float, z: float, h: int, player_pos: Vector3) -> void:
 	var yaw := atan2(player_pos.x - x, player_pos.z - z)
 	var rot := Basis(Vector3.UP, yaw)
@@ -362,3 +358,22 @@ func _add_shop(v: PackedVector3Array, n: PackedVector3Array, c: PackedColorArray
 	_shop_quad(sv, sn, sc, rot, org, Vector3(-1.20, wh + 0.24, hd + 0.13), Vector3(-1.20, wh + 0.54, hd + 0.13), Vector3(1.20, wh + 0.54, hd + 0.13), Vector3(1.20, wh + 0.24, hd + 0.13), Vector3(0, 0, 1), Color(0.12, 0.10, 0.10))
 func _shop_quad(v: PackedVector3Array, n: PackedVector3Array, c: PackedColorArray, rot: Basis, org: Vector3, p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, normal: Vector3, col: Color) -> void:
 	_quad(v, n, c, org + rot * p0, org + rot * p1, org + rot * p2, org + rot * p3, rot * normal, col)
+
+
+func _box_faces(out: PackedVector3Array, cx: float, cy: float, cz: float, sx: float, sy: float, sz: float) -> void:
+	var x0 := cx - sx * 0.5
+	var x1 := cx + sx * 0.5
+	var y0 := cy - sy * 0.5
+	var y1 := cy + sy * 0.5
+	var z0 := cz - sz * 0.5
+	var z1 := cz + sz * 0.5
+	for q in [
+		[Vector3(x0, y0, z1), Vector3(x0, y1, z1), Vector3(x1, y1, z1), Vector3(x1, y0, z1)],
+		[Vector3(x1, y0, z0), Vector3(x1, y1, z0), Vector3(x0, y1, z0), Vector3(x0, y0, z0)],
+		[Vector3(x1, y0, z1), Vector3(x1, y1, z1), Vector3(x1, y1, z0), Vector3(x1, y0, z0)],
+		[Vector3(x0, y0, z0), Vector3(x0, y1, z0), Vector3(x0, y1, z1), Vector3(x0, y0, z1)],
+		[Vector3(x0, y1, z1), Vector3(x0, y1, z0), Vector3(x1, y1, z0), Vector3(x1, y1, z1)],
+		[Vector3(x0, y0, z0), Vector3(x1, y0, z0), Vector3(x1, y0, z1), Vector3(x0, y0, z1)],
+	]:
+		out.append(q[0]); out.append(q[1]); out.append(q[2])
+		out.append(q[0]); out.append(q[2]); out.append(q[3])

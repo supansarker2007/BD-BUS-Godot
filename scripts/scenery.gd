@@ -4,6 +4,8 @@ extends "res://scripts/scenery_base.gd"
 
 func update(player_pos: Vector3, night: float = 0.0) -> void:
 	_pump()
+	if _building:
+		return
 	if absf(night - _night) > 0.001:
 		set_night(night)
 	var moved := _scenery_center.x == INF or Vector2(player_pos.x - _scenery_center.x, player_pos.z - _scenery_center.z).length() > REBUILD_MOVE
@@ -12,24 +14,12 @@ func update(player_pos: Vector3, night: float = 0.0) -> void:
 
 
 func _build_scenery(player_pos: Vector3) -> void:
-	if _scenery_node != null:
-		_scenery_node.queue_free()
-		_scenery_node = null
-	if _poi_node != null:
-		_poi_node.queue_free()
-		_poi_node = null
-	if _tree_collider != null:
-		_tree_collider.queue_free()
-		_tree_collider = null
-	_tree_shapes = 0
-	# Thin trunk colliders for nearby trees. Water and landcover stay walkable.
-	_tree_collider = StaticBody3D.new()
-	_tree_collider.name = "TreeColliders"
-	_tree_collider.collision_layer = 1
-	_tree_collider.collision_mask = 0
-	add_child(_tree_collider)
+	_building = true
 	_scenery_center = player_pos
 	_scenery_dirty = false
+	_tree_shapes = 0
+	_tree_col_pts = []
+	var slice_start := Time.get_ticks_usec()
 	var lv := PackedVector3Array()
 	var ln := PackedVector3Array()
 	var lc := PackedColorArray()
@@ -111,6 +101,9 @@ func _build_scenery(player_pos: Vector3) -> void:
 						# Very large polygons (whole neighbourhoods) still count if their box is near.
 						if (maxx - minx) < 250.0 and (maxz - minz) < 250.0:
 							continue
+					if Time.get_ticks_usec() - slice_start > 5000:
+						await get_tree().process_frame
+						slice_start = Time.get_ticks_usec()
 					var idx := Geometry2D.triangulate_polygon(pts)
 					if idx.size() < 3:
 						continue
@@ -157,6 +150,9 @@ func _build_scenery(player_pos: Vector3) -> void:
 						continue
 					_add_tree(tv, tn, tc, tp.x, tp.z)
 					tree_count += 1
+					if Time.get_ticks_usec() - slice_start > 5000:
+						await get_tree().process_frame
+						slice_start = Time.get_ticks_usec()
 			# Tree rows: place a tree every ~6 m along each row.
 			var rows = land.get("tr", [])
 			if rows is Array:
@@ -192,6 +188,9 @@ func _build_scenery(player_pos: Vector3) -> void:
 										placed += 1
 									acc = seg_len - (travelled + float(steps - 1) * 6.0)
 						prev = rp
+						if Time.get_ticks_usec() - slice_start > 5000:
+							await get_tree().process_frame
+							slice_start = Time.get_ticks_usec()
 		# POIs.
 		var plist = rec.get("poi", null)
 		if plist is Array:
@@ -213,6 +212,9 @@ func _build_scenery(player_pos: Vector3) -> void:
 				if pname == "" and ptype == "":
 					continue
 				pois.append({"x": pp.x, "z": pp.z, "d": d2, "name": pname, "type": ptype})
+				if Time.get_ticks_usec() - slice_start > 5000:
+					await get_tree().process_frame
+					slice_start = Time.get_ticks_usec()
 				if d2 <= SHOP_RADIUS * SHOP_RADIUS and _is_shop_poi(ptype, pname):
 					shops.append({"x": pp.x, "z": pp.z, "d": d2, "h": absi(hash("%d_%d|sh" % [int(pp.x), int(pp.z)]))})
 	# Small shops at shop POIs near the bus (nearest first, capped).
@@ -222,10 +224,17 @@ func _build_scenery(player_pos: Vector3) -> void:
 		var sh: Dictionary = shops[si]
 		_add_shop(shv, shn, shc, ssv, ssn, ssc, float(sh["x"]), float(sh["z"]), int(sh["h"]), player_pos)
 	_shops_built = shop_n
-	# Build scenery nodes.
+	# Build scenery nodes and swap them in when finished.
+	var old_scenery := _scenery_node
+	var old_poi := _poi_node
+	var old_collider := _tree_collider
 	_scenery_node = Node3D.new()
 	_scenery_node.name = "Scenery"
 	add_child(_scenery_node)
+	if old_scenery != null:
+		old_scenery.queue_free()
+	if old_collider != null:
+		old_collider.queue_free()
 	_add_mesh(_scenery_node, "Land", lv, ln, lc, _m_land)
 	_add_mesh(_scenery_node, "Water", wv, wn, wc, _m_water)
 	_add_mesh(_scenery_node, "Trees", tv, tn, tc, _m_tree)
@@ -236,6 +245,27 @@ func _build_scenery(player_pos: Vector3) -> void:
 	_poi_node = Node3D.new()
 	_poi_node.name = "POI"
 	add_child(_poi_node)
+	if old_poi != null:
+		old_poi.queue_free()
+	# Thin trunk colliders for nearby trees: one body and one shape for all trees.
+	if not _tree_col_pts.is_empty():
+		_tree_collider = StaticBody3D.new()
+		_tree_collider.name = "TreeColliders"
+		_tree_collider.collision_layer = 1
+		_tree_collider.collision_mask = 0
+		var tcs := CollisionShape3D.new()
+		var tshape := ConcavePolygonShape3D.new()
+		var faces := PackedVector3Array()
+		for tp2 in _tree_col_pts:
+			_box_faces(faces, float(tp2.x), 1.25, float(tp2.z), 0.48, 2.4, 0.48)
+		tshape.set_faces(faces)
+		tcs.shape = tshape
+		_tree_collider.add_child(tcs)
+		add_child(_tree_collider)
+	else:
+		_tree_collider = null
+	_tree_col_pts = []
+	_building = false
 	pois.sort_custom(func(a, b): return int(a["d"]) < int(b["d"]))
 	var shown := mini(pois.size(), MAX_LABELS)
 	for i in shown:
