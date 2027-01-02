@@ -315,9 +315,9 @@ class Job:
 			mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 			mesh.surface_set_material(surface_index, TileBuilder._surface_mat(str(surface)))
 			surface_index += 1
-			if tree != null and Time.get_ticks_usec() - slice_start > budget_usec:
-				await tree.process_frame
-				slice_start = Time.get_ticks_usec()
+		if tree != null and Time.get_ticks_usec() - slice_start > budget_usec:
+			await tree.process_frame
+			slice_start = Time.get_ticks_usec()
 		var roads := MeshInstance3D.new()
 		roads.name = "Roads"
 		roads.mesh = mesh
@@ -342,9 +342,9 @@ class Job:
 					clean.append(tb)
 					clean.append(tc)
 				ti += 3
-				if (ti % 3000) == 0 and tree != null and Time.get_ticks_usec() - slice_start > budget_usec:
-					await tree.process_frame
-					slice_start = Time.get_ticks_usec()
+			if (ti % 3000) == 0 and tree != null and Time.get_ticks_usec() - slice_start > budget_usec:
+				await tree.process_frame
+				slice_start = Time.get_ticks_usec()
 			shape.set_faces(clean)
 			cs.shape = shape
 			body.add_child(cs)
