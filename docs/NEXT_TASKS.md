@@ -1,3 +1,9 @@
+## Done in v0.16.9 (real-photo operator liveries)
+- Rebuilt the operator liveries from real photos on 2027-01-02 (Wikimedia Commons and operator sites). Each bus keeps its own `buses/<id>/design.gd` and `paint.tres`: Hanif = dark olive-black body, gold/cream wave, green roof, white HANIF; Ena = copper brown body, navy skirt/wave, cream stripe, white Ena; Green Line = white body/roof, green stripe and lettering with red accent, silver bumper; Desh Travels = bright yellow body/roof, black band, red accent, dark lettering; Shah Fateh Ali = silver-white body, black wave, dark lettering; BRTC = red body, green double bands, cream roof, white BRTC. Shyamoli got a red pinstripe on its green/yellow livery.
+- Photo sources: Wikimedia Commons (Hanif Enterprise Volvo B9R 29859035391; Ena Hyundai Universe 33350000834 and 32083087766; Green Line Scania Irizar 33349996984 and MAN double-decker; Desh Travels Hyundai Universe 30799405886 and 24477522281; BRTC double-decker Brtc_bus_dhaka; Shah Fote Ali Hino AK1J 30214528655 and SKS Hino P11C 26005200386). Shyamoli from the operator gallery and the 2023-06-23 Kompas livery report. Akota, Alhamra, Bikash, Eagle, Hea, Sakura, Shohag, Soudia and SR kept their palettes with notes; no clear bus photo was found for them.
+- Saintmartin, TR Travels and ETC are not buses in the game (16 buses total), so no new bus folders were added.
+- Version 0.16.9, versionCode 139. Glass stays transparent, side mirrors and interior/driver unchanged.
+
 # BD BUS — next tasks
 
 ## Done in v0.16.8
