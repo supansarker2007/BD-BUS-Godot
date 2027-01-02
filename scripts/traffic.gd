@@ -60,105 +60,126 @@ func _ready() -> void:
 	_m_light.emission_energy_multiplier = 1.0
 func _node_key(x: float, z: float) -> String:
 	return "%d_%d" % [int(round(x * 5.0)), int(round(z * 5.0))]
-func add_tile(key: String, features: Array, context_features: Array = []) -> void:
-	var bridge_profiles := RoadShape.bridge_profiles(features, context_features)
+func add_tile(key: String, features: Array, context_features: Array = [], profiles_override = null) -> void:
+	var bridge_profiles: Dictionary = profiles_override if profiles_override is Dictionary else RoadShape.bridge_profiles(features, context_features)
 	if _by_tile.has(key):
 		remove_tile(key)
 	var ids: Array = []
 	for feature_index in features.size():
-		var f = features[feature_index]
-		if not (f is Dictionary):
-			continue
-		var tags = f.get("tags", {})
-		if not (tags is Dictionary):
-			continue
-		var highway := str(tags.get("highway", ""))
-		if highway == "traffic_signals" or highway == "stop":
-			var sg = f.get("geometry", [])
-			if sg is Array and sg.size() >= 1 and sg[0] is Dictionary:
-				var sp := Geo.geo_to_world(float(sg[0].get("lat", 0.0)), float(sg[0].get("lon", 0.0)))
-				_signals.append({"x": sp.x, "z": sp.z, "tile": key})
-				_signal_tile[key] = int(_signal_tile.get(key, 0)) + 1
-			continue
-		if not ROAD_KINDS.has(highway):
-			continue
-		if str(tags.get("construction", "")).strip_edges() != "":
-			continue
-		if str(tags.get("motor_vehicle", "")).strip_edges().to_lower() == "no":
-			continue
-		var geometry: Array = f.get("geometry", [])
-		if geometry.size() < 2:
-			continue
-		var surface := Geo.classify_surface(tags)
-		var half := Geo.road_width(tags) * 0.5
-		var oneway_txt := str(tags.get("oneway", "")).strip_edges().to_lower()
-		var is_oneway := oneway_txt == "yes" or oneway_txt == "1" or oneway_txt == "true" or str(tags.get("junction", "")).strip_edges().to_lower() == "roundabout"
-		var reverse_only := oneway_txt == "-1"
-		var pts := PackedVector3Array()
-		var is_b := RoadShape.is_bridge(tags)
-		if is_b:
-			var profile: Dictionary = bridge_profiles.get(feature_index, {})
-			if profile.is_empty():
-				continue
-			pts = profile["pts"]
-			half = RoadShape.tight_bend_half(pts, half)
-		else:
-			pts = RoadShape.ground_road(geometry)
-		if pts.size() < 2:
-			continue
-		var hs := absi(hash("%s|%d|%d" % [highway, int(pts[0].x * 0.1), int(pts[0].z * 0.1)]))
-		for i in pts.size():
-			if is_b and (i == 0 or i == pts.size() - 1):
-				continue
-			pts[i].y += RoadShape.surface_bump(pts[i].x, pts[i].z, hs)
-		var g0 = geometry[0]
-		var g1 = geometry[geometry.size() - 1]
-		if not (g0 is Dictionary) or not (g1 is Dictionary):
-			continue
-		var a := Geo.geo_to_world(float(g0.get("lat", 0.0)), float(g0.get("lon", 0.0)))
-		var b := Geo.geo_to_world(float(g1.get("lat", 0.0)), float(g1.get("lon", 0.0)))
-		if reverse_only:
-			pts.reverse()
-			var tx := a
-			a = b
-			b = tx
-			is_oneway = true
-		var cum := PackedFloat32Array()
-		cum.resize(pts.size())
-		cum[0] = 0.0
-		for i in range(1, pts.size()):
-			cum[i] = cum[i - 1] + Vector2(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z).length()
-		var length: float = cum[cum.size() - 1]
-		if length < 1.0:
-			continue
-		var id := _ways.size()
-		var way := {
-			"id": id, "tile": key, "pts": pts, "cum": cum, "length": length, "half": half,
-			"surface": surface, "oneway": is_oneway, "bridge": is_b,
-			"skey": _node_key(a.x, a.z), "ekey": _node_key(b.x, b.z),
-		}
-		_ways.append(way)
-		ids.append(id)
-		var cminx := int(floor(minf(a.x, b.x) / SPAWN_CELL)) - 1
-		var cmaxx := int(floor(maxf(a.x, b.x) / SPAWN_CELL)) + 1
-		var cminz := int(floor(minf(a.z, b.z) / SPAWN_CELL)) - 1
-		var cmaxz := int(floor(maxf(a.z, b.z) / SPAWN_CELL)) + 1
-		for cz_i in range(cminz, cmaxz + 1):
-			for cx_i in range(cminx, cmaxx + 1):
-				var ck := Vector2i(cx_i, cz_i)
-				if not _cells.has(ck):
-					_cells[ck] = []
-				_cells[ck].append(id)
-		var ka: String = way["skey"]
-		var kb: String = way["ekey"]
-		if not _adj.has(ka):
-			_adj[ka] = []
-		_adj[ka].append([id, 1])
-		if not is_oneway:
-			if not _adj.has(kb):
-				_adj[kb] = []
-			_adj[kb].append([id, -1])
+		_add_feature(key, features, feature_index, bridge_profiles, ids)
 	_by_tile[key] = ids
+
+
+func add_tile_async(key: String, features: Array, context_features: Array, profiles_override, tree: SceneTree, budget_usec: int = 6000) -> void:
+	var bridge_profiles: Dictionary = profiles_override if profiles_override is Dictionary else RoadShape.bridge_profiles(features, context_features)
+	if _by_tile.has(key):
+		remove_tile(key)
+	var ids: Array = []
+	var slice_start := Time.get_ticks_usec()
+	for feature_index in features.size():
+		_add_feature(key, features, feature_index, bridge_profiles, ids)
+		if Time.get_ticks_usec() - slice_start > budget_usec:
+			await tree.process_frame
+			slice_start = Time.get_ticks_usec()
+	_by_tile[key] = ids
+
+
+func _add_feature(key: String, features: Array, feature_index: int, bridge_profiles: Dictionary, ids: Array) -> void:
+	var f = features[feature_index]
+	if not (f is Dictionary):
+		return
+	var tags = f.get("tags", {})
+	if not (tags is Dictionary):
+		return
+	var highway := str(tags.get("highway", ""))
+	if highway == "traffic_signals" or highway == "stop":
+		var sg = f.get("geometry", [])
+		if sg is Array and sg.size() >= 1 and sg[0] is Dictionary:
+			var sp := Geo.geo_to_world(float(sg[0].get("lat", 0.0)), float(sg[0].get("lon", 0.0)))
+			_signals.append({"x": sp.x, "z": sp.z, "tile": key})
+			_signal_tile[key] = int(_signal_tile.get(key, 0)) + 1
+		return
+	if not ROAD_KINDS.has(highway):
+		return
+	if str(tags.get("construction", "")).strip_edges() != "":
+		return
+	if str(tags.get("motor_vehicle", "")).strip_edges().to_lower() == "no":
+		return
+	var geometry: Array = f.get("geometry", [])
+	if geometry.size() < 2:
+		return
+	var surface := Geo.classify_surface(tags)
+	var half := Geo.road_width(tags) * 0.5
+	var oneway_txt := str(tags.get("oneway", "")).strip_edges().to_lower()
+	var is_oneway := oneway_txt == "yes" or oneway_txt == "1" or oneway_txt == "true" or str(tags.get("junction", "")).strip_edges().to_lower() == "roundabout"
+	var reverse_only := oneway_txt == "-1"
+	var pts := PackedVector3Array()
+	var is_b := RoadShape.is_bridge(tags)
+	if is_b:
+		var profile: Dictionary = bridge_profiles.get(feature_index, {})
+		if profile.is_empty():
+			return
+		pts = profile["pts"]
+		half = RoadShape.tight_bend_half(pts, half)
+	else:
+		pts = RoadShape.ground_road(geometry)
+	if pts.size() < 2:
+		return
+	var hs := absi(hash("%s|%d|%d" % [highway, int(pts[0].x * 0.1), int(pts[0].z * 0.1)]))
+	for i in pts.size():
+		if is_b and (i == 0 or i == pts.size() - 1):
+			continue
+		pts[i].y += RoadShape.surface_bump(pts[i].x, pts[i].z, hs)
+	var g0 = geometry[0]
+	var g1 = geometry[geometry.size() - 1]
+	if not (g0 is Dictionary) or not (g1 is Dictionary):
+		return
+	var a := Geo.geo_to_world(float(g0.get("lat", 0.0)), float(g0.get("lon", 0.0)))
+	var b := Geo.geo_to_world(float(g1.get("lat", 0.0)), float(g1.get("lon", 0.0)))
+	if reverse_only:
+		pts.reverse()
+		var tx := a
+		a = b
+		b = tx
+		is_oneway = true
+	var cum := PackedFloat32Array()
+	cum.resize(pts.size())
+	cum[0] = 0.0
+	for i in range(1, pts.size()):
+		cum[i] = cum[i - 1] + Vector2(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z).length()
+	var length: float = cum[cum.size() - 1]
+	if length < 1.0:
+		return
+	var id := _ways.size()
+	var way := {
+		"id": id, "tile": key, "pts": pts, "cum": cum, "length": length, "half": half,
+		"surface": surface, "oneway": is_oneway, "bridge": is_b,
+		"skey": _node_key(a.x, a.z), "ekey": _node_key(b.x, b.z),
+	}
+	_ways.append(way)
+	ids.append(id)
+	var cminx := int(floor(minf(a.x, b.x) / SPAWN_CELL)) - 1
+	var cmaxx := int(floor(maxf(a.x, b.x) / SPAWN_CELL)) + 1
+	var cminz := int(floor(minf(a.z, b.z) / SPAWN_CELL)) - 1
+	var cmaxz := int(floor(maxf(a.z, b.z) / SPAWN_CELL)) + 1
+	for cz_i in range(cminz, cmaxz + 1):
+		for cx_i in range(cminx, cmaxx + 1):
+			var ck := Vector2i(cx_i, cz_i)
+			if not _cells.has(ck):
+				_cells[ck] = []
+			_cells[ck].append(id)
+	var ka: String = way["skey"]
+	var kb: String = way["ekey"]
+	if not _adj.has(ka):
+		_adj[ka] = []
+	_adj[ka].append([id, 1])
+	if not is_oneway:
+		if not _adj.has(kb):
+			_adj[kb] = []
+		_adj[kb].append([id, -1])
+
+
+
 func remove_tile(key: String) -> void:
 	var keep_sig: Array = []
 	for sg in _signals:
