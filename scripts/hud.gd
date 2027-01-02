@@ -469,18 +469,18 @@ func _input(event: InputEvent) -> void:
 						_set_button_pressed(hit, false)
 					_:
 						_refresh_outputs()
-		elif event.position.x > get_viewport().get_visible_rect().size.x * 0.30:
+			elif event.position.x > get_viewport().get_visible_rect().size.x * 0.30:
 				_touches[idx] = "cam_drag"
-	else:
-		if _touches.has(idx):
-			var owner_id: String = _touches[idx]
-			_touches.erase(idx)
-			if owner_id == "cam_drag":
-				camera_drag_ended.emit()
-			else:
-				_set_button_pressed(owner_id, false)
-				_refresh_outputs()
-elif event is InputEventScreenDrag:
+		else:
+			if _touches.has(idx):
+				var owner_id: String = _touches[idx]
+				_touches.erase(idx)
+				if owner_id == "cam_drag":
+					camera_drag_ended.emit()
+				else:
+					_set_button_pressed(owner_id, false)
+					_refresh_outputs()
+	elif event is InputEventScreenDrag:
 		var idx: int = event.index
 		if _touches.has(idx) and _touches[idx] == "cam_drag":
 			camera_dragged.emit(event.relative)
