@@ -5,88 +5,136 @@ const FLYOVER_COL := Color(0.78, 0.78, 0.75)
 const TRUSS_COL := Color(0.46, 0.52, 0.57)
 const PILLAR_COL := Color(0.62, 0.62, 0.60)
 static func build(features: Array, context_features: Array = []) -> Dictionary:
-	var bridge_profiles := RoadShape.bridge_profiles(features, context_features)
-	var ground_corridors := _ground_corridors(features, context_features)
-	var buckets := {}
-	var center_mark := PackedVector3Array()
-	var edge_mark := PackedVector3Array()
-	var kv := PackedVector3Array()
-	var kn := PackedVector3Array()
-	var kc := PackedColorArray()
-	var fv := PackedVector3Array()
-	var fn := PackedVector3Array()
-	var fc := PackedColorArray()
-	var pv := PackedVector3Array()
-	var pn := PackedVector3Array()
-	var bv := PackedVector3Array()
-	var bn := PackedVector3Array()
-	var bc := PackedColorArray()
-	var bcol := PackedVector3Array()
-	var road_count := 0
-	var segment_count := 0
-	var kerb_count := 0
-	var foot_count := 0
-	var puddle_count := 0
-	var bridge_count := 0
-	var tri_count := 0
-	for feature_index in features.size():
+	return Job.new().run_sync(features, context_features)
+
+
+## Time-sliced tile builder: main.gd awaits run_async() so a dense tile builds
+## over many frames without stopping the game on one long frame.
+class Job:
+	extends RefCounted
+	var features: Array = []
+	var context_features: Array = []
+	var bridge_profiles: Dictionary = {}
+	var ground_corridors: Array = []
+	var buckets = {}
+	var center_mark = PackedVector3Array()
+	var edge_mark = PackedVector3Array()
+	var kv = PackedVector3Array()
+	var kn = PackedVector3Array()
+	var kc = PackedColorArray()
+	var fv = PackedVector3Array()
+	var fn = PackedVector3Array()
+	var fc = PackedColorArray()
+	var pv = PackedVector3Array()
+	var pn = PackedVector3Array()
+	var bv = PackedVector3Array()
+	var bn = PackedVector3Array()
+	var bc = PackedColorArray()
+	var bcol = PackedVector3Array()
+	var road_count = 0
+	var segment_count = 0
+	var kerb_count = 0
+	var foot_count = 0
+	var puddle_count = 0
+	var bridge_count = 0
+	var tri_count = 0
+
+	func run_sync(f: Array, ctx: Array) -> Dictionary:
+		features = f
+		context_features = ctx
+		bridge_profiles = RoadShape.bridge_profiles(features, context_features)
+		ground_corridors = TileBuilder._ground_corridors(features, context_features)
+		for fi in features.size():
+			_feature(fi)
+		return finish()
+
+
+	func run_async(f: Array, ctx: Array, tree: SceneTree, budget_usec: int = 6000) -> Dictionary:
+		features = f
+		context_features = ctx
+		# Bridge profiles and ground corridors are pure maths over the tile data,
+		# so they run on a worker thread while the main thread keeps drawing.
+		var th := Thread.new()
+		var err := th.start(func() -> Dictionary:
+			return {"profiles": RoadShape.bridge_profiles(features, context_features), "corridors": TileBuilder._ground_corridors(features, context_features)}
+		)
+		if err == OK:
+			while th.is_alive():
+				await tree.process_frame
+			var res = th.wait_to_finish()
+			if res is Dictionary:
+				bridge_profiles = res["profiles"]
+				ground_corridors = res["corridors"]
+		else:
+			bridge_profiles = RoadShape.bridge_profiles(features, context_features)
+			ground_corridors = TileBuilder._ground_corridors(features, context_features)
+		var slice_start := Time.get_ticks_usec()
+		for fi in features.size():
+			_feature(fi)
+			if Time.get_ticks_usec() - slice_start > budget_usec:
+				await tree.process_frame
+				slice_start = Time.get_ticks_usec()
+		return await finish_async(tree, budget_usec)
+
+
+	func _feature(feature_index: int) -> void:
 		var feature = features[feature_index]
 		if not (feature is Dictionary):
-			continue
+			return
 		var tags = feature.get("tags", {})
 		if not (tags is Dictionary):
-			continue
+			return
 		var highway := str(tags.get("highway", ""))
-		if FOOT_CLASSES.has(highway):
+		if TileBuilder.FOOT_CLASSES.has(highway):
 			var g2: Array = feature.get("geometry", [])
 			if g2.size() < 2:
-				continue
+				return
 			var is_foot_bridge := RoadShape.is_bridge(tags)
 			var fp := PackedVector3Array()
 			if is_foot_bridge:
 				var fb: Dictionary = RoadShape.footbridge_profile(RoadShape.ground_pts(g2), tags)
 				if fb.is_empty():
-					continue
+					return
 				fp = fb["pts"]
 			else:
 				fp = RoadShape.subdivide(RoadShape.ground_pts(g2), 8.0, true)
 			if fp.size() < 2:
-				continue
+				return
 			if not is_foot_bridge:
 				for i in fp.size():
 					fp[i].y += 0.05
-			var fl: Array = _edge_lines(fp, 0.9)
+			var fl: Array = TileBuilder._edge_lines(fp, 0.9)
 			var lf: PackedVector3Array = fl[0]
 			var rf: PackedVector3Array = fl[1]
 			var acc2 := 0.0
 			for i in fp.size() - 1:
 				var seg_l2 := Vector2(fp[i + 1].x - fp[i].x, fp[i + 1].z - fp[i].z).length()
-				var c2 := _block_color(FOOT_COLOR, absi(hash("%d_%d_%d" % [int(fp[i].x), int(fp[i].z), int(acc2 / 2.0)])), 0.07)
-				_emit_strip(fv, fn, fc, lf[i], rf[i], lf[i + 1], rf[i + 1], c2)
+				var c2 := TileBuilder._block_color(TileBuilder.FOOT_COLOR, absi(hash("%d_%d_%d" % [int(fp[i].x), int(fp[i].z), int(acc2 / 2.0)])), 0.07)
+				TileBuilder._emit_strip(fv, fn, fc, lf[i], rf[i], lf[i + 1], rf[i + 1], c2)
 				if is_foot_bridge:
-					_foot_rail(fv, fn, fc, lf[i], lf[i + 1], TRUSS_COL)
-					_foot_rail(fv, fn, fc, rf[i], rf[i + 1], TRUSS_COL)
+					TileBuilder._foot_rail(fv, fn, fc, lf[i], lf[i + 1], TileBuilder.TRUSS_COL)
+					TileBuilder._foot_rail(fv, fn, fc, rf[i], rf[i + 1], TileBuilder.TRUSS_COL)
 				acc2 += seg_l2
 				foot_count += 1
 			if is_foot_bridge:
-				_foot_pillars(bv, bn, bc, bcol, fp, ground_corridors)
-			continue
-		if not ROAD_CLASSES.has(highway):
-			continue
+				TileBuilder._foot_pillars(bv, bn, bc, bcol, fp, ground_corridors)
+			return
+		if not TileBuilder.ROAD_CLASSES.has(highway):
+			return
 		var geometry: Array = feature.get("geometry", [])
 		if geometry.size() < 2:
-			continue
+			return
 		road_count += 1
 		var surface := Geo.classify_surface(tags)
 		var half := Geo.road_width(tags) * 0.5
-		var drivable := DRIVABLE.has(highway)
+		var drivable := TileBuilder.DRIVABLE.has(highway)
 		var is_b := drivable and RoadShape.is_bridge(tags)
 		var pts := PackedVector3Array()
 		var profile := {}
 		if is_b:
 			profile = bridge_profiles.get(feature_index, {})
 			if profile.is_empty():
-				continue
+				return
 			pts = profile["pts"]
 			half = RoadShape.tight_bend_half(pts, RoadShape.bridge_width(tags) * 0.5)
 			profile["half"] = half
@@ -94,17 +142,17 @@ static func build(features: Array, context_features: Array = []) -> Dictionary:
 		else:
 			pts = RoadShape.ground_road(geometry)
 		if pts.size() < 2:
-			continue
+			return
 		if drivable:
 			var hs := absi(hash("%s|%d|%d" % [highway, int(pts[0].x * 0.1), int(pts[0].z * 0.1)]))
 			for i in pts.size():
 				if is_b and (i == 0 or i == pts.size() - 1):
 					continue
 				pts[i].y += RoadShape.surface_bump(pts[i].x, pts[i].z, hs)
-		var ribbon := _ribbon(pts, half)
+		var ribbon := TileBuilder._ribbon(pts, half)
 		var verts: PackedVector3Array = ribbon[0]
 		if verts.is_empty():
-			continue
+			return
 		if not buckets.has(surface):
 			buckets[surface] = {"verts": PackedVector3Array(), "normals": PackedVector3Array(), "uvs": PackedVector2Array()}
 		var bucket: Dictionary = buckets[surface]
@@ -113,21 +161,21 @@ static func build(features: Array, context_features: Array = []) -> Dictionary:
 		bucket["uvs"].append_array(ribbon[2])
 		segment_count += int(ribbon[3])
 		tri_count += verts.size() / 3
-		var kind := _marking_kind(highway, surface, half)
-		if not MAJOR_ROADS.has(highway):
+		var kind := TileBuilder._marking_kind(highway, surface, half)
+		if not TileBuilder.MAJOR_ROADS.has(highway):
 			kind = 0
 		if kind >= 1:
-			_add_line(center_mark, pts, 0.0, 0.16, 0.03, 3.5, 5.5)
+			TileBuilder._add_line(center_mark, pts, 0.0, 0.16, 0.03, 3.5, 5.5)
 			if kind >= 2 and half >= 3.2:
 				var edge_off := half - 0.45
-				_add_line(edge_mark, pts, edge_off, 0.13, 0.03, 0.0, 0.0)
-				_add_line(edge_mark, pts, -edge_off, 0.13, 0.03, 0.0, 0.0)
+				TileBuilder._add_line(edge_mark, pts, edge_off, 0.13, 0.03, 0.0, 0.0)
+				TileBuilder._add_line(edge_mark, pts, -edge_off, 0.13, 0.03, 0.0, 0.0)
 		if is_b:
-			_add_bridge(bv, bn, bc, pts, half, profile, tags, bcol, ground_corridors)
-			continue
+			TileBuilder._add_bridge(bv, bn, bc, pts, half, profile, tags, bcol, ground_corridors)
+			return
 		var paved := surface == "asphalt" or surface == "concrete" or surface == "brick"
-		if paved and MAJOR_ROADS.has(highway):
-			_add_kerbs(kv, kn, kc, pts, half, 0.0)
+		if paved and TileBuilder.MAJOR_ROADS.has(highway):
+			TileBuilder._add_kerbs(kv, kn, kc, pts, half, 0.0)
 			kerb_count += 2 * (pts.size() - 1)
 			var sw := str(tags.get("sidewalk", "")).strip_edges().to_lower()
 			if sw == "both" or sw == "yes" or sw == "left" or sw == "right":
@@ -139,107 +187,213 @@ static func build(features: Array, context_features: Array = []) -> Dictionary:
 				else:
 					sides = [-1.0]
 				for sd in sides:
-					_add_footpath(fv, fn, fc, pts, half, 0.0, float(sd))
+					TileBuilder._add_footpath(fv, fn, fc, pts, half, 0.0, float(sd))
 					foot_count += pts.size() - 1
 		if (surface == "asphalt" or surface == "concrete") and puddle_count < 36:
 			for i in range(0, pts.size() - 1, 4):
 				var a := pts[i]
 				var b := pts[i + 1]
 				var yy := a.y
-				puddle_count += _add_puddles(pv, pn, PackedVector3Array([a, b]), half, yy)
-	var root := Node3D.new()
-	root.name = "Tile"
-	var mesh := ArrayMesh.new()
-	var surface_index := 0
-	var all_tris := PackedVector3Array()
-	for surface in SURFACE_ORDER:
-		if not buckets.has(surface):
-			continue
-		var b: Dictionary = buckets[surface]
-		if b["verts"].is_empty():
-			continue
-		if not b["verts"].is_empty():
-			all_tris.append_array(b["verts"])
-		var arrays := []
-		arrays.resize(Mesh.ARRAY_MAX)
-		arrays[Mesh.ARRAY_VERTEX] = b["verts"]
-		arrays[Mesh.ARRAY_NORMAL] = b["normals"]
-		arrays[Mesh.ARRAY_TEX_UV] = b["uvs"]
-		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-		mesh.surface_set_material(surface_index, _surface_mat(str(surface)))
-		surface_index += 1
-	var roads := MeshInstance3D.new()
-	roads.name = "Roads"
-	roads.mesh = mesh
-	roads.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(roads)
-	if not all_tris.is_empty():
-		var body := StaticBody3D.new()
-		body.name = "RoadCollider"
-		body.collision_layer = 1
-		body.collision_mask = 0
-		var cs := CollisionShape3D.new()
-		var shape := ConcavePolygonShape3D.new()
-		shape.backface_collision = true
-		var clean := PackedVector3Array()
-		var ti := 0
-		while ti + 2 < all_tris.size():
-			var ta := all_tris[ti]
-			var tb := all_tris[ti + 1]
-			var tc := all_tris[ti + 2]
-			if (tb - ta).cross(tc - ta).length_squared() > 1e-6:
-				clean.append(ta)
-				clean.append(tb)
-				clean.append(tc)
-			ti += 3
-		shape.set_faces(clean)
-		cs.shape = shape
-		body.add_child(cs)
-		root.add_child(body)
-	if not bcol.is_empty():
-		var bb := StaticBody3D.new()
-		bb.name = "BridgeCollider"
-		bb.collision_layer = 1
-		bb.collision_mask = 0
-		var bcs := CollisionShape3D.new()
-		var bshape := ConcavePolygonShape3D.new()
-		bshape.backface_collision = true
-		bshape.set_faces(bcol)
-		bcs.shape = bshape
-		bb.add_child(bcs)
-		root.add_child(bb)
-	if not bv.is_empty():
-		var br := _make_mesh(bv, bn, bc, PackedVector2Array(), _vc_material())
-		br.name = "BridgeParts"
-		br.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		root.add_child(br)
-	if not kv.is_empty():
-		var kerbs := _make_mesh(kv, kn, kc, PackedVector2Array(), _vc_material())
-		kerbs.name = "Kerbs"
-		kerbs.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		root.add_child(kerbs)
-	if not fv.is_empty():
-		var foots := _make_mesh(fv, fn, fc, PackedVector2Array(), _vc_material())
-		foots.name = "Footpaths"
-		foots.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		root.add_child(foots)
-	if not pv.is_empty():
-		var wet := _make_mesh(pv, pn, PackedColorArray(), PackedVector2Array(), _wet_material())
-		wet.name = "WetPatches"
-		wet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		root.add_child(wet)
-	if not center_mark.is_empty() or not edge_mark.is_empty():
-		var mark_mesh := ArrayMesh.new()
-		if not center_mark.is_empty():
-			_add_mark_surface(mark_mesh, center_mark, Color(0.93, 0.78, 0.16))
-		if not edge_mark.is_empty():
-			_add_mark_surface(mark_mesh, edge_mark, Color(0.88, 0.88, 0.84))
-		var marks := MeshInstance3D.new()
-		marks.name = "Markings"
-		marks.mesh = mark_mesh
-		marks.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		root.add_child(marks)
-	return {"node": root, "roads": road_count, "segments": segment_count, "kerbs": kerb_count, "footpaths": foot_count, "puddles": puddle_count, "bridges": bridge_count, "triangles": tri_count, "collider_tris": all_tris.size() / 3, "bridge_profiles": bridge_profiles}
+				puddle_count += TileBuilder._add_puddles(pv, pn, PackedVector3Array([a, b]), half, yy)
+
+	func finish() -> Dictionary:
+		var slice_start := Time.get_ticks_usec()
+		var root := Node3D.new()
+		root.name = "Tile"
+		var mesh := ArrayMesh.new()
+		var surface_index := 0
+		var all_tris := PackedVector3Array()
+		for surface in TileBuilder.SURFACE_ORDER:
+			if not buckets.has(surface):
+				continue
+			var b: Dictionary = buckets[surface]
+			if b["verts"].is_empty():
+				continue
+			if not b["verts"].is_empty():
+				all_tris.append_array(b["verts"])
+			var arrays := []
+			arrays.resize(Mesh.ARRAY_MAX)
+			arrays[Mesh.ARRAY_VERTEX] = b["verts"]
+			arrays[Mesh.ARRAY_NORMAL] = b["normals"]
+			arrays[Mesh.ARRAY_TEX_UV] = b["uvs"]
+			mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+			mesh.surface_set_material(surface_index, TileBuilder._surface_mat(str(surface)))
+			surface_index += 1
+		var roads := MeshInstance3D.new()
+		roads.name = "Roads"
+		roads.mesh = mesh
+		roads.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(roads)
+		if not all_tris.is_empty():
+			var body := StaticBody3D.new()
+			body.name = "RoadCollider"
+			body.collision_layer = 1
+			body.collision_mask = 0
+			var cs := CollisionShape3D.new()
+			var shape := ConcavePolygonShape3D.new()
+			shape.backface_collision = true
+			var clean := PackedVector3Array()
+			var ti := 0
+			while ti + 2 < all_tris.size():
+				var ta := all_tris[ti]
+				var tb := all_tris[ti + 1]
+				var tc := all_tris[ti + 2]
+				if (tb - ta).cross(tc - ta).length_squared() > 1e-6:
+					clean.append(ta)
+					clean.append(tb)
+					clean.append(tc)
+				ti += 3
+			shape.set_faces(clean)
+			cs.shape = shape
+			body.add_child(cs)
+			root.add_child(body)
+		if not bcol.is_empty():
+			var bb := StaticBody3D.new()
+			bb.name = "BridgeCollider"
+			bb.collision_layer = 1
+			bb.collision_mask = 0
+			var bcs := CollisionShape3D.new()
+			var bshape := ConcavePolygonShape3D.new()
+			bshape.backface_collision = true
+			bshape.set_faces(bcol)
+			bcs.shape = bshape
+			bb.add_child(bcs)
+			root.add_child(bb)
+		if not bv.is_empty():
+			var br := TileBuilder._make_mesh(bv, bn, bc, PackedVector2Array(), TileBuilder._vc_material())
+			br.name = "BridgeParts"
+			br.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(br)
+		if not kv.is_empty():
+			var kerbs := TileBuilder._make_mesh(kv, kn, kc, PackedVector2Array(), TileBuilder._vc_material())
+			kerbs.name = "Kerbs"
+			kerbs.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(kerbs)
+		if not fv.is_empty():
+			var foots := TileBuilder._make_mesh(fv, fn, fc, PackedVector2Array(), TileBuilder._vc_material())
+			foots.name = "Footpaths"
+			foots.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(foots)
+		if not pv.is_empty():
+			var wet := TileBuilder._make_mesh(pv, pn, PackedColorArray(), PackedVector2Array(), TileBuilder._wet_material())
+			wet.name = "WetPatches"
+			wet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(wet)
+		if not center_mark.is_empty() or not edge_mark.is_empty():
+			var mark_mesh := ArrayMesh.new()
+			if not center_mark.is_empty():
+				TileBuilder._add_mark_surface(mark_mesh, center_mark, Color(0.93, 0.78, 0.16))
+			if not edge_mark.is_empty():
+				TileBuilder._add_mark_surface(mark_mesh, edge_mark, Color(0.88, 0.88, 0.84))
+			var marks := MeshInstance3D.new()
+			marks.name = "Markings"
+			marks.mesh = mark_mesh
+			marks.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(marks)
+		return {"node": root, "roads": road_count, "segments": segment_count, "kerbs": kerb_count, "footpaths": foot_count, "puddles": puddle_count, "bridges": bridge_count, "triangles": tri_count, "collider_tris": all_tris.size() / 3, "bridge_profiles": bridge_profiles}
+
+	func finish_async(tree: SceneTree, budget_usec: int) -> Dictionary:
+		var slice_start := Time.get_ticks_usec()
+		var root := Node3D.new()
+		root.name = "Tile"
+		var mesh := ArrayMesh.new()
+		var surface_index := 0
+		var all_tris := PackedVector3Array()
+		for surface in TileBuilder.SURFACE_ORDER:
+			if not buckets.has(surface):
+				continue
+			var b: Dictionary = buckets[surface]
+			if b["verts"].is_empty():
+				continue
+			if not b["verts"].is_empty():
+				all_tris.append_array(b["verts"])
+			var arrays := []
+			arrays.resize(Mesh.ARRAY_MAX)
+			arrays[Mesh.ARRAY_VERTEX] = b["verts"]
+			arrays[Mesh.ARRAY_NORMAL] = b["normals"]
+			arrays[Mesh.ARRAY_TEX_UV] = b["uvs"]
+			mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+			mesh.surface_set_material(surface_index, TileBuilder._surface_mat(str(surface)))
+			surface_index += 1
+			if tree != null and Time.get_ticks_usec() - slice_start > budget_usec:
+				await tree.process_frame
+				slice_start = Time.get_ticks_usec()
+		var roads := MeshInstance3D.new()
+		roads.name = "Roads"
+		roads.mesh = mesh
+		roads.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(roads)
+		if not all_tris.is_empty():
+			var body := StaticBody3D.new()
+			body.name = "RoadCollider"
+			body.collision_layer = 1
+			body.collision_mask = 0
+			var cs := CollisionShape3D.new()
+			var shape := ConcavePolygonShape3D.new()
+			shape.backface_collision = true
+			var clean := PackedVector3Array()
+			var ti := 0
+			while ti + 2 < all_tris.size():
+				var ta := all_tris[ti]
+				var tb := all_tris[ti + 1]
+				var tc := all_tris[ti + 2]
+				if (tb - ta).cross(tc - ta).length_squared() > 1e-6:
+					clean.append(ta)
+					clean.append(tb)
+					clean.append(tc)
+				ti += 3
+				if (ti % 3000) == 0 and tree != null and Time.get_ticks_usec() - slice_start > budget_usec:
+					await tree.process_frame
+					slice_start = Time.get_ticks_usec()
+			shape.set_faces(clean)
+			cs.shape = shape
+			body.add_child(cs)
+			root.add_child(body)
+		if not bcol.is_empty():
+			var bb := StaticBody3D.new()
+			bb.name = "BridgeCollider"
+			bb.collision_layer = 1
+			bb.collision_mask = 0
+			var bcs := CollisionShape3D.new()
+			var bshape := ConcavePolygonShape3D.new()
+			bshape.backface_collision = true
+			bshape.set_faces(bcol)
+			bcs.shape = bshape
+			bb.add_child(bcs)
+			root.add_child(bb)
+		if not bv.is_empty():
+			var br := TileBuilder._make_mesh(bv, bn, bc, PackedVector2Array(), TileBuilder._vc_material())
+			br.name = "BridgeParts"
+			br.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(br)
+		if not kv.is_empty():
+			var kerbs := TileBuilder._make_mesh(kv, kn, kc, PackedVector2Array(), TileBuilder._vc_material())
+			kerbs.name = "Kerbs"
+			kerbs.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(kerbs)
+		if not fv.is_empty():
+			var foots := TileBuilder._make_mesh(fv, fn, fc, PackedVector2Array(), TileBuilder._vc_material())
+			foots.name = "Footpaths"
+			foots.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(foots)
+		if not pv.is_empty():
+			var wet := TileBuilder._make_mesh(pv, pn, PackedColorArray(), PackedVector2Array(), TileBuilder._wet_material())
+			wet.name = "WetPatches"
+			wet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(wet)
+		if not center_mark.is_empty() or not edge_mark.is_empty():
+			var mark_mesh := ArrayMesh.new()
+			if not center_mark.is_empty():
+				TileBuilder._add_mark_surface(mark_mesh, center_mark, Color(0.93, 0.78, 0.16))
+			if not edge_mark.is_empty():
+				TileBuilder._add_mark_surface(mark_mesh, edge_mark, Color(0.88, 0.88, 0.84))
+			var marks := MeshInstance3D.new()
+			marks.name = "Markings"
+			marks.mesh = mark_mesh
+			marks.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(marks)
+		return {"node": root, "roads": road_count, "segments": segment_count, "kerbs": kerb_count, "footpaths": foot_count, "puddles": puddle_count, "bridges": bridge_count, "triangles": tri_count, "collider_tris": all_tris.size() / 3, "bridge_profiles": bridge_profiles}
+
 static func _bquad(v: PackedVector3Array, n: PackedVector3Array, c: PackedColorArray, p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, normal: Vector3, col: Color) -> void:
 	v.append(p0)
 	v.append(p1)
