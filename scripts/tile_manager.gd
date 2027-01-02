@@ -42,7 +42,7 @@ var _retry: Dictionary = {}       # key -> {"t": seconds, "fallback": bool}
 
 
 func _ready() -> void:
-	set_process(true)
+	set_process(false)
 
 
 func start() -> void:
@@ -183,6 +183,7 @@ func _net_tile_failed(item: Dictionary) -> void:
 		# Real tile retry behind an already shown fallback tile.
 		_requested.erase(key)
 		_retry[key] = {"t": RETRY_DELAY * 3.0, "fallback": true}
+		set_process(true)
 		return
 	item["tries"] = int(item["tries"]) + 1
 	if int(item["tries"]) < TILE_TRIES:
@@ -195,6 +196,7 @@ func _net_tile_failed(item: Dictionary) -> void:
 		return
 	failed_tiles[key] = true
 	_retry[key] = {"t": RETRY_DELAY, "fallback": false}
+	set_process(true)
 	tile_failed.emit(key)
 
 
@@ -211,6 +213,7 @@ func _use_fallback(key: String) -> bool:
 	fallback_uses += 1
 	_fallback_keys[key] = true
 	_retry[key] = {"t": RETRY_DELAY * 2.0, "fallback": true}
+	set_process(true)
 	tile_ready.emit(key, parsed)
 	return true
 
@@ -227,15 +230,18 @@ func _deliver(key: String, text: String, replace: bool) -> void:
 	else:
 		if replace:
 			_retry[key] = {"t": RETRY_DELAY * 3.0, "fallback": true}
+			set_process(true)
 			return
 		_requested.erase(key)
 		failed_tiles[key] = true
 		_retry[key] = {"t": RETRY_DELAY, "fallback": false}
+		set_process(true)
 		tile_failed.emit(key)
 
 
 func _process(delta: float) -> void:
 	if _retry.is_empty():
+		set_process(false)
 		return
 	for key in _retry.keys():
 		var rec: Dictionary = _retry[key]
@@ -243,6 +249,8 @@ func _process(delta: float) -> void:
 		if float(rec["t"]) > 0.0:
 			continue
 		_retry.erase(key)
+		if _retry.is_empty():
+			set_process(false)
 		if bool(rec.get("fallback", false)):
 			# Quietly ask the network again; a real tile replaces the fallback.
 			if not _requested.has(key):
