@@ -64,16 +64,23 @@ var _world_accum := 0.0
 const WORLD_STEP := 0.10
 const TRAFFIC_STEP := 1.0 / 30.0
 var _perf_timer := 0.0
+var _perf_log_timer := 0.0
+var _perf_visible := false
 var _frame_ms_ema := 16.67
 var _boot_start_usec := 0
 var _boot_first_tile_printed := false
 var _boot_first_frame_printed := false
+var _tile_jobs: Array = []
+var _tile_job_running := false
+const TILE_BUILD_BUDGET_USEC := 6000
 func _ready() -> void:
 	_boot_start_usec = Time.get_ticks_usec()
 	for arg in OS.get_cmdline_user_args():
 		var a := str(arg)
 		if a.begins_with("--npc="):
 			_force_npc = clampi(int(a.trim_prefix("--npc=")), 1, 25)
+		elif a == "--perf":
+			_perf_visible = true
 		elif a.begins_with("--city="):
 			var c: Dictionary = Cities.by_name(a.trim_prefix("--city="))
 			if not c.is_empty():
@@ -193,8 +200,9 @@ func _on_settings_changed() -> void:
 	var sd = _sd()
 	if sd != null:
 		sd.apply(self)
+		_perf_visible = bool(sd.get_value("graphics", "show_performance")) or _perf_visible
 		if hud != null:
-			hud.set_performance_visible(bool(sd.get_value("graphics", "show_performance")))
+			hud.set_performance_visible(bool(sd.get_value("graphics", "show_performance")) or _perf_visible)
 func _on_garage_requested() -> void:
 	_ui_open = true
 	if hud != null:
@@ -234,6 +242,7 @@ func _free_all_tiles() -> void:
 	_stream_pending.clear()
 	_stream_pending_keys.clear()
 	_dirty_rebuild.clear()
+	_tile_jobs.clear()
 	for key in _loaded.keys():
 		var rec: Dictionary = _loaded[key]
 		_road_total -= int(rec["roads"])
@@ -262,12 +271,12 @@ func _on_start_here(pos: Vector3, heading: float) -> void:
 		if city_txt != "":
 			_city_name = city_txt
 		_start_target = Vector2(pos.x, pos.z)
-		var ll: Vector2 = Geo.world_to_lat_lon(pos)
-		_start_lat = ll.x
-		_start_lon = ll.y
-		if route != null:
-			route.route_origin = Vector3(pos.x, 0.0, pos.z)
-		_fuel_mark_ok = false
+	var ll: Vector2 = Geo.world_to_lat_lon(pos)
+	_start_lat = ll.x
+	_start_lon = ll.y
+	if route != null:
+		route.route_origin = Vector3(pos.x, 0.0, pos.z)
+	_fuel_mark_ok = false
 	bus.place(pos, heading)
 	_safe_pos = pos
 	_safe_heading = heading
@@ -426,14 +435,70 @@ func _build_tile(key: String, features: Array, info: Dictionary) -> void:
 		"edge": edge["features"], "side_features": edge["side_features"],
 		"bridge_sides": edge["bridge_sides"],
 	}
-	var rec: Dictionary = _loaded[key]
-	_build_tile_mesh(key)
-	_rebuild_bridge_neighbours(key)
+	_queue_tile_mesh(key, false)
+	world_detail.on_tiles_changed(_loaded.keys())
+	scenery.on_tiles_changed(_loaded.keys())
+
+
+## Builds tile meshes and indices one after another in the background frame
+## budget, so a new tile never freezes the game on one long frame.
+func _queue_tile_mesh(key: String, rebuild: bool) -> void:
+	for i in _tile_jobs.size():
+		if str(_tile_jobs[i]["key"]) == key:
+			if rebuild:
+				_tile_jobs[i]["rebuild"] = true
+			return
+	_tile_jobs.append({"key": key, "rebuild": rebuild})
+	if not _tile_job_running:
+		_run_tile_jobs()
+
+
+func _run_tile_jobs() -> void:
+	_tile_job_running = true
+	while not _tile_jobs.is_empty():
+		var item: Dictionary = _tile_jobs.pop_front()
+		await _build_tile_mesh_async(str(item["key"]))
+	_tile_job_running = false
+
+
+func _build_tile_mesh_async(key: String) -> void:
+	var rec: Dictionary = _loaded.get(key, {})
+	if rec.is_empty():
+		return
+	var features: Array = rec["features"]
+	var context_features := _context_for(key)
+	street_detail.add_tile(key, features)
+	var job := TileBuilder.Job.new()
+	var built: Dictionary = await job.run_async(features, context_features, get_tree(), TILE_BUILD_BUDGET_USEC)
+	if not _loaded.has(key) or not is_instance_valid(self):
+		var orphan: Node = built.get("node", null)
+		if orphan != null:
+			orphan.free()
+		return
+	rec = _loaded[key]
+	var node: Node3D = built["node"]
+	node.name = "Tile_" + key
+	add_child(node)
+	var old_node = rec.get("node", null)
+	if old_node != null:
+		old_node.queue_free()
+	rec["node"] = node
+	rec["roads"] = int(built["roads"])
+	rec["segments"] = int(built["segments"])
+	rec["triangles"] = int(built.get("triangles", 0))
+	rec["bridges"] = int(built.get("bridges", 0))
+	_loaded[key] = rec
+	var profiles: Dictionary = built.get("bridge_profiles", {})
+	await road_index.add_tile_async(key, features, context_features, profiles, get_tree(), TILE_BUILD_BUDGET_USEC)
+	if not _loaded.has(key):
+		return
+	await traffic.add_tile_async(key, features, context_features, profiles, get_tree(), TILE_BUILD_BUDGET_USEC)
 	_road_total = 0
 	for r in _loaded.values():
 		_road_total += int(r["roads"])
-	world_detail.on_tiles_changed(_loaded.keys())
-	scenery.on_tiles_changed(_loaded.keys())
+	_refresh_status()
+
+
 func _edge_info(key: String, features: Array) -> Dictionary:
 	# Only road features near this tile border can join a bridge from a
 	# neighbour, so those are the only context features a neighbour needs.
@@ -536,27 +601,9 @@ func _context_for(key: String) -> Array:
 			context_features.append_array(their_parts["s"])
 	return context_features
 func _build_tile_mesh(key: String) -> void:
-	var rec: Dictionary = _loaded.get(key, {})
-	if rec.is_empty():
-		return
-	if rec["node"] != null:
-		rec["node"].queue_free()
-	road_index.remove_tile(key)
-	traffic.remove_tile(key)
-	var features: Array = rec["features"]
-	var context_features := _context_for(key)
-	var built: Dictionary = TileBuilder.build(features, context_features)
-	var node: Node3D = built["node"]
-	node.name = "Tile_" + key
-	add_child(node)
-	road_index.add_tile(key, features, context_features)
-	traffic.add_tile(key, features, context_features)
-	rec["node"] = node
-	rec["roads"] = int(built["roads"])
-	rec["segments"] = int(built["segments"])
-	rec["triangles"] = int(built.get("triangles", 0))
-	rec["bridges"] = int(built.get("bridges", 0))
-	_loaded[key] = rec
+	_queue_tile_mesh(key, true)
+
+
 func _rebuild_bridge_neighbours(new_key: String) -> void:
 	# A loaded tile only needs a rebuild when a bridge runs across the border
 	# it shares with the new tile. Without that the border is unchanged.
@@ -747,7 +794,7 @@ func _process(delta: float) -> void:
 			_update_streaming(true)
 	if not _dirty_rebuild.is_empty():
 		_dirty_timer -= delta
-		if _dirty_timer <= 0.0 and _stream_pending.is_empty() and _loading.is_empty():
+		if _dirty_timer <= 0.0 and _stream_pending.is_empty() and _loading.is_empty() and not _tile_job_running:
 			var dirty_key: String = str(_dirty_rebuild.pop_front())
 			if _loaded.has(dirty_key):
 				_build_tile_mesh(dirty_key)
@@ -836,7 +883,16 @@ func _process(delta: float) -> void:
 	if _perf_timer >= 0.25:
 		_perf_timer = 0.0
 		var measured_fps := int(round(1000.0 / maxf(_frame_ms_ema, 1.0)))
-		hud.set_performance_readout(measured_fps, _frame_ms_ema)
+		if _perf_visible:
+			var drawn := int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME))
+			var nodes := int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT))
+			var mem_mb := float(Performance.get_monitor(Performance.MEMORY_STATIC)) / 1048576.0
+			var stats := {"drawn": drawn, "nodes": nodes, "memory_mb": mem_mb}
+			hud.set_performance_readout(measured_fps, _frame_ms_ema, stats)
+			_perf_log_timer += 0.25
+			if _perf_log_timer >= 2.0:
+				_perf_log_timer = 0.0
+				print("BD_PERF fps=%d frame_ms=%.1f drawn_objects=%d active_nodes=%d memory_mb=%.1f draw_calls=%d" % [measured_fps, _frame_ms_ema, drawn, nodes, mem_mb, int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))])
 	_hud_timer += delta
 	if _hud_timer >= 0.12:
 		_hud_timer = 0.0
@@ -986,7 +1042,43 @@ func _build_ground() -> void:
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(70000.0, 70000.0)
 	var sh := Shader.new()
-	sh.code = "shader_type spatial;\nuniform float detail_on = 0.0;\nuniform float simple_mode = 1.0;\nuniform vec3 field_a : source_color = vec3(0.22, 0.34, 0.16);\nuniform vec3 field_b : source_color = vec3(0.36, 0.44, 0.20);\nuniform vec3 field_c : source_color = vec3(0.46, 0.42, 0.22);\nuniform vec3 city_col : source_color = vec3(0.40, 0.38, 0.34);\nuniform vec3 water_col : source_color = vec3(0.13, 0.36, 0.56);\nvarying vec3 wpos;\nfloat hash21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\nfloat vnoise(vec2 p) {\n\tvec2 i = floor(p);\n\tvec2 f = fract(p);\n\tf = f * f * (3.0 - 2.0 * f);\n\treturn mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x), mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);\n}\nvoid vertex() { wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }\nvoid fragment() {\n\tvec2 p = wpos.xz;\n\tif (simple_mode > 0.5) {\n\t\tfloat region = fract(p.x * 0.00073 + p.y * 0.00041);\n\t\tvec3 simple_c = mix(field_a, field_b, smoothstep(0.18, 0.82, region));\n\t\tALBEDO = simple_c;\n\t\tROUGHNESS = 1.0;\n\t\tMETALLIC = 0.0;\n\t\tSPECULAR = 0.0;\n\t\treturn;\n\t}\n\tfloat n1 = vnoise(p * 0.004);\n\tfloat n2 = vnoise(p * 0.013 + 7.0);\n\tfloat n3 = vnoise(p * 0.21 + 3.0);\n\tvec3 c = mix(field_a, field_b, smoothstep(0.33, 0.67, n1));\n\tc = mix(c, field_c, smoothstep(0.55, 0.82, n2) * 0.55);\n\tfloat strips = smoothstep(0.42, 0.50, abs(fract((p.x * 0.9 + p.y * 0.35) * 0.011 + n1 * 0.8) - 0.5));\n\tc = mix(c, c * 0.86, strips * 0.55);\n\tfloat city = smoothstep(0.60, 0.80, vnoise(p * 0.0022 + 19.0));\n\tc = mix(c, city_col * (0.88 + 0.24 * n3), city * 0.88);\n\tfloat w = smoothstep(0.80, 0.88, vnoise(p * 0.0035 + 41.0));\n\tc = mix(c, water_col, w * 0.80);\n\tif (detail_on > 0.5) {\n\t\tfloat d1 = vnoise(p * 2.3);\n\t\tfloat d2 = vnoise(p * 7.0 + 1.3);\n\t\tfloat near_fade = clamp(1.0 - length(wpos - CAMERA_POSITION_WORLD) * 0.016, 0.0, 1.0);\n\t\tc *= 0.88 + 0.24 * (d1 * 0.55 + d2 * 0.45) * near_fade;\n\t}\n\tALBEDO = c;\n\tROUGHNESS = mix(0.95, 0.22, w);\n\tMETALLIC = 0.0;\n\tSPECULAR = mix(0.15, 0.55, w);\n}\n"
+	sh.code = (
+		"shader_type spatial;\nuniform float detail_on = 0.0;\n"
+		+ "uniform float simple_mode = 1.0;\n"
+		+ "uniform vec3 field_a : source_color = vec3(0.22, 0.34, 0.16);\n"
+		+ "uniform vec3 field_b : source_color = vec3(0.36, 0.44, 0.20);\n"
+		+ "uniform vec3 field_c : source_color = vec3(0.46, 0.42, 0.22);\n"
+		+ "uniform vec3 city_col : source_color = vec3(0.40, 0.38, 0.34);\n"
+		+ "uniform vec3 water_col : source_color = vec3(0.13, 0.36, 0.56);\n"
+		+ "varying vec3 wpos;\n"
+		+ "float hash21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n"
+		+ "float vnoise(vec2 p) {\n\tvec2 i = floor(p);\n\tvec2 f = fract(p);\n"
+		+ "\tf = f * f * (3.0 - 2.0 * f);\n"
+		+ "\treturn mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x), mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);\n"
+		+ "}\nvoid vertex() { wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }\n"
+		+ "void fragment() {\n\tvec2 p = wpos.xz;\n\tif (simple_mode > 0.5) {\n"
+		+ "\t\tfloat region = fract(p.x * 0.00073 + p.y * 0.00041);\n"
+		+ "\t\tvec3 simple_c = mix(field_a, field_b, smoothstep(0.18, 0.82, region));\n"
+		+ "\t\tALBEDO = simple_c;\n\t\tROUGHNESS = 1.0;\n\t\tMETALLIC = 0.0;\n"
+		+ "\t\tSPECULAR = 0.0;\n\t\treturn;\n\t}\n"
+		+ "\tfloat n1 = vnoise(p * 0.004);\n"
+		+ "\tfloat n2 = vnoise(p * 0.013 + 7.0);\n"
+		+ "\tfloat n3 = vnoise(p * 0.21 + 3.0);\n"
+		+ "\tvec3 c = mix(field_a, field_b, smoothstep(0.33, 0.67, n1));\n"
+		+ "\tc = mix(c, field_c, smoothstep(0.55, 0.82, n2) * 0.55);\n"
+		+ "\tfloat strips = smoothstep(0.42, 0.50, abs(fract((p.x * 0.9 + p.y * 0.35) * 0.011 + n1 * 0.8) - 0.5));\n"
+		+ "\tc = mix(c, c * 0.86, strips * 0.55);\n"
+		+ "\tfloat city = smoothstep(0.60, 0.80, vnoise(p * 0.0022 + 19.0));\n"
+		+ "\tc = mix(c, city_col * (0.88 + 0.24 * n3), city * 0.88);\n"
+		+ "\tfloat w = smoothstep(0.80, 0.88, vnoise(p * 0.0035 + 41.0));\n"
+		+ "\tc = mix(c, water_col, w * 0.80);\n\tif (detail_on > 0.5) {\n"
+		+ "\t\tfloat d1 = vnoise(p * 2.3);\n"
+		+ "\t\tfloat d2 = vnoise(p * 7.0 + 1.3);\n"
+		+ "\t\tfloat near_fade = clamp(1.0 - length(wpos - CAMERA_POSITION_WORLD) * 0.016, 0.0, 1.0);\n"
+		+ "\t\tc *= 0.88 + 0.24 * (d1 * 0.55 + d2 * 0.45) * near_fade;\n\t}\n"
+		+ "\tALBEDO = c;\n\tROUGHNESS = mix(0.95, 0.22, w);\n\tMETALLIC = 0.0;\n"
+		+ "\tSPECULAR = mix(0.15, 0.55, w);\n}\n"
+	)
 	_ground_mat = ShaderMaterial.new()
 	_ground_mat.shader = sh
 	_ground_mat.set_shader_parameter("detail_on", 0.0)
