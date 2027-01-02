@@ -10,18 +10,30 @@ const FRONT_Z := -3.35
 const REAR_Z := 3.25
 const HALF_TRACK := 1.12
 const MAX_BRAKE := 320.0
-const HANDBRAKE := 520.0
+const HANDBRAKE := 360.0
 const IDLE_RPM := 650.0
 const MAX_RPM := 2100.0
-const SHIFT_UP_RPM := 1880.0
-const SHIFT_DOWN_RPM := 1020.0
-const KICKDOWN_RPM := 1120.0
-const SHIFT_TIME_UP := 0.38
-const SHIFT_TIME_DOWN := 0.30
+const SHIFT_UP_RPM := 1860.0
+const SHIFT_DOWN_RPM := 1040.0
+const KICKDOWN_RPM := 1180.0
+const SHIFT_TIME_UP := 0.22
+const SHIFT_TIME_DOWN := 0.16
+const SHIFT_BLEND_TIME := 0.18
 const GEAR_SPREAD := 1.40
 const REVERSE_TOP_KMH := 22.0
 const GEAR_EFF := 0.88
-const AIR_DRAG := 0.24
+const AIR_DRAG := 0.16
+## Arcade drivetrain multipliers: strong pull on all buses, with a soft launch
+## (auto-clutch) and a faster class order: AC coach > company > local/city.
+const ENGINE_POWER_SCALE := 3.0
+const REVERSE_POWER_SCALE := 0.36
+const THROTTLE_UP_RATE := 2.6
+const THROTTLE_DOWN_RATE := 5.0
+const BRAKE_UP_RATE := 3.6
+const BRAKE_DOWN_RATE := 7.0
+const BRAKE_SOFT := 0.22
+const LAUNCH_CLUTCH_MIN := 0.52
+const LAUNCH_CLUTCH_SPEED := 9.0
 const STEER_LOW := 0.52
 const STEER_HIGH := 0.10
 const STEER_RATE := 1.9
@@ -89,6 +101,9 @@ var _lean_x := 0.0
 var _lean_z := 0.0
 var _shift_timer := 0.0
 var _shift_to := 1
+var _shift_blend := 1.0
+var _pedal := 0.0
+var _brake_pedal := 0.0
 var _mass := 10600.0
 var _engine_brake := 0.0
 func _ready() -> void:
@@ -211,6 +226,7 @@ func set_bus_type(index: int) -> void:
 	gear_index = 1
 	shifting = false
 	_shift_timer = 0.0
+	_shift_blend = 1.0
 	bus_rpm = IDLE_RPM
 func cycle_bus_type() -> void:
 	set_bus_type(bus_type_index + 1)
@@ -225,11 +241,16 @@ func gear_label() -> String:
 		return "D%d" % gear_index
 	return gear
 func _torque_factor(rpm: float) -> float:
-	if rpm <= 1400.0:
-		return lerpf(0.60, 1.0, clampf((rpm - IDLE_RPM) / (1400.0 - IDLE_RPM), 0.0, 1.0))
-	if rpm <= 1850.0:
+	# Clear power band: soft off idle, strong mid range, falls off near redline.
+	if rpm <= 1350.0:
+		return lerpf(0.55, 1.0, clampf((rpm - IDLE_RPM) / (1350.0 - IDLE_RPM), 0.0, 1.0))
+	if rpm <= 1780.0:
 		return 1.0
-	return lerpf(1.0, 0.78, clampf((rpm - 1850.0) / (MAX_RPM - 1850.0), 0.0, 1.0))
+	return lerpf(1.0, 0.82, clampf((rpm - 1780.0) / (MAX_RPM - 1780.0), 0.0, 1.0))
+func _launch_clutch(speed: float) -> float:
+	# Auto-clutch: never stalls, slips at low speed so the bus starts heavy,
+	# then locks up for full pull.
+	return clampf(LAUNCH_CLUTCH_MIN + (1.0 - LAUNCH_CLUTCH_MIN) * clampf(absf(speed) / LAUNCH_CLUTCH_SPEED, 0.0, 1.0), LAUNCH_CLUTCH_MIN, 1.0)
 func apply_push(v: Vector3) -> void:
 	linear_velocity = Vector3(linear_velocity.x + v.x, linear_velocity.y, linear_velocity.z + v.z)
 func place(pos: Vector3, heading: float) -> void:
@@ -252,6 +273,9 @@ func place(pos: Vector3, heading: float) -> void:
 	gear_index = 1
 	shifting = false
 	_shift_timer = 0.0
+	_shift_blend = 1.0
+	_pedal = 0.0
+	_brake_pedal = 0.0
 	bus_rpm = IDLE_RPM
 	indicator = 0
 	horn_on = false
@@ -268,6 +292,10 @@ func cycle_gear() -> void:
 	gear_index = 1
 	shifting = false
 	_shift_timer = 0.0
+	_shift_blend = 1.0
+	_pedal = 0.0
+	_brake_pedal = 0.0
+	_engine_brake = 0.0
 	gear_change_count += 1
 func toggle_indicator(side: int) -> void:
 	if indicator == side:
@@ -288,6 +316,7 @@ func _begin_shift(to_gear: int) -> void:
 	_shift_to = to_gear
 	shifting = true
 	_shift_timer = SHIFT_TIME_UP if to_gear > gear_index else SHIFT_TIME_DOWN
+	_shift_blend = 0.0
 	gear_change_count += 1
 ## Hard arcade speed limiter. Applied in the physics integration step so gravity
 ## on downhill slopes cannot push the bus beyond its configured forward cap.
@@ -309,8 +338,15 @@ func _physics_process(delta: float) -> void:
 	fwd = fwd.normalized()
 	var forward_speed := linear_velocity.dot(fwd)
 	speed_kmh = absf(forward_speed) * KMH_PER_MS
-	var pedal_accel := clampf(input_throttle, 0.0, 1.0)
-	var pedal_brake := clampf(-input_throttle, 0.0, 1.0)
+	var raw_accel := clampf(input_throttle, 0.0, 1.0)
+	var raw_brake := clampf(-input_throttle, 0.0, 1.0)
+	var thr_rate := THROTTLE_UP_RATE if raw_accel > _pedal else THROTTLE_DOWN_RATE
+	_pedal = move_toward(_pedal, raw_accel, thr_rate * delta)
+	var brk_rate := BRAKE_UP_RATE if raw_brake > _brake_pedal else BRAKE_DOWN_RATE
+	_brake_pedal = move_toward(_brake_pedal, raw_brake, brk_rate * delta)
+	# Soft first part, strong end for the brake pedal.
+	var pedal_accel := _pedal
+	var pedal_brake := BRAKE_SOFT * _brake_pedal + (1.0 - BRAKE_SOFT) * _brake_pedal * _brake_pedal * _brake_pedal
 	var steer_input := clampf(input_steer, -1.0, 1.0)
 	var speed_ratio := clampf(absf(forward_speed) / 26.0, 0.0, 1.0)
 	var steer_limit := lerpf(STEER_LOW, STEER_HIGH, speed_ratio * speed_ratio)
@@ -321,6 +357,7 @@ func _physics_process(delta: float) -> void:
 	_steering = move_toward(_steering, target_steering, steer_rate * delta)
 	steering = _steering
 	var ratio := current_ratio()
+	_shift_blend = minf(1.0, _shift_blend + delta / SHIFT_BLEND_TIME)
 	if gear == "D":
 		if shifting:
 			_shift_timer -= delta
@@ -342,26 +379,29 @@ func _physics_process(delta: float) -> void:
 	var engine := 0.0
 	var brake := 0.0
 	var rpm_for_torque := bus_rpm
+	var blend := clampf(_shift_blend, 0.0, 1.0)
 	if gear == "D":
 		if shifting:
 			_engine_brake = lerpf(_engine_brake, 0.0, clampf(delta * 8.0, 0.0, 1.0))
 		elif pedal_accel > 0.01:
 			if forward_speed < -0.4:
-				brake = pedal_accel * MAX_BRAKE
+				brake = pedal_accel * MAX_BRAKE * 0.6
 			else:
-				var rpm_live := maxf(IDLE_RPM + 200.0 * pedal_accel, absf(forward_speed / WHEEL_RADIUS) * current_ratio() * 60.0 / TAU)
+				var ratio_now := current_ratio()
+				var rpm_wheel := absf(forward_speed / WHEEL_RADIUS) * ratio_now * 60.0 / TAU
+				var rpm_live := maxf(IDLE_RPM + 200.0 * pedal_accel, rpm_wheel)
 				if rpm_live < MAX_RPM:
-					engine = pedal_accel * engine_torque * _torque_factor(rpm_live) * current_ratio() * GEAR_EFF / WHEEL_RADIUS
+					engine = pedal_accel * engine_torque * _torque_factor(rpm_live) * ratio_now * GEAR_EFF / WHEEL_RADIUS * ENGINE_POWER_SCALE * _launch_clutch(forward_speed) * blend
 		if pedal_brake > 0.01:
 			brake = maxf(brake, pedal_brake * MAX_BRAKE)
 	elif gear == "R":
 		if pedal_accel > 0.01:
 			if forward_speed > 0.4:
-				brake = pedal_accel * MAX_BRAKE
+				brake = pedal_accel * MAX_BRAKE * 0.6
 			else:
 				var rpm_live := maxf(IDLE_RPM + 200.0 * pedal_accel, absf(forward_speed / WHEEL_RADIUS) * reverse_ratio * 60.0 / TAU)
 				if rpm_live < MAX_RPM:
-					engine = -pedal_accel * engine_torque * _torque_factor(rpm_live) * reverse_ratio * GEAR_EFF / WHEEL_RADIUS
+					engine = -pedal_accel * engine_torque * _torque_factor(rpm_live) * reverse_ratio * GEAR_EFF / WHEEL_RADIUS * ENGINE_POWER_SCALE * REVERSE_POWER_SCALE * _launch_clutch(forward_speed) * blend
 		if pedal_brake > 0.01:
 			brake = maxf(brake, pedal_brake * MAX_BRAKE)
 	else:
@@ -371,10 +411,10 @@ func _physics_process(delta: float) -> void:
 	if (gear == "D" and not shifting) or gear == "R":
 		var eb_target := 0.0
 		if pedal_accel < 0.01 and absf(forward_speed) > 0.5:
-			eb_target = engine_torque * 0.11 * current_ratio() * GEAR_EFF / WHEEL_RADIUS
+			eb_target = engine_torque * 0.12 * current_ratio() * GEAR_EFF / WHEEL_RADIUS
 		_engine_brake = lerpf(_engine_brake, eb_target, clampf(delta * 6.0, 0.0, 1.0))
 		if _engine_brake > 1.0:
-			brake = maxf(brake, _engine_brake * 0.035)
+			brake = maxf(brake, _engine_brake * 0.040)
 	if pedal_accel < 0.01 and pedal_brake < 0.01 and absf(forward_speed) < 0.6:
 		brake = maxf(brake, 70.0)
 	if handbrake_input:
