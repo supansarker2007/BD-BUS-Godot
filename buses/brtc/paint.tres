@@ -2,6 +2,6 @@
 
 [resource]
 resource_name = "brtc_paint"
-albedo_color = Color(0.640, 0.100, 0.100, 1)
+albedo_color = Color(0.640, 0.100, 0.090, 1)
 metallic = 0.25
 roughness = 0.42
