@@ -47,7 +47,7 @@ func _ready() -> void:
 	_add_section(list, "VISUAL AND GRAPHICS")
 	_add_choice(list, "graphics", "quality", "Graphics Quality", SD.QUALITY_NAMES, true)
 	_add_choice(list, "graphics", "fps_limit", "FPS Limit", _fps_names(), false)
-	_add_choice(list, "graphics", "show_performance", "FPS / Frame Time Readout", ["Off", "On"], false)
+	_add_choice(list, "graphics", "show_performance", "Performance Overlay (debug)", ["Off", "On"], false)
 	_add_choice(list, "graphics", "resolution_scale", "Resolution Scale", SD.SCALE_NAMES, false)
 	_add_choice(list, "graphics", "shadow_quality", "Shadow Quality", SD.SHADOW_NAMES, false)
 	_add_choice(list, "graphics", "view_distance", "View Distance", SD.VIEW_NAMES, false)

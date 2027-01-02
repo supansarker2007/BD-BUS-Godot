@@ -129,9 +129,16 @@ func set_status(text: String) -> void:
 	_status_label.text = text
 
 
-func set_performance_readout(fps: int, frame_ms: float) -> void:
+func set_performance_readout(fps: int, frame_ms: float, stats: Dictionary = {}) -> void:
 	if _perf_label != null and _perf_label.visible:
-		_perf_label.text = "FPS %d  |  %.1f ms" % [fps, frame_ms]
+		var text := "FPS %d  |  %.1f ms" % [fps, frame_ms]
+		if stats.has("drawn"):
+			text += "  |  drawn %d" % int(stats["drawn"])
+		if stats.has("nodes"):
+			text += "  |  nodes %d" % int(stats["nodes"])
+		if stats.has("memory_mb"):
+			text += "  |  mem %.0f MB" % float(stats["memory_mb"])
+		_perf_label.text = text
 
 
 func set_performance_visible(enabled: bool) -> void:
@@ -462,18 +469,18 @@ func _input(event: InputEvent) -> void:
 						_set_button_pressed(hit, false)
 					_:
 						_refresh_outputs()
-			elif event.position.x > get_viewport().get_visible_rect().size.x * 0.30:
+		elif event.position.x > get_viewport().get_visible_rect().size.x * 0.30:
 				_touches[idx] = "cam_drag"
-		else:
-			if _touches.has(idx):
-				var owner_id: String = _touches[idx]
-				_touches.erase(idx)
-				if owner_id == "cam_drag":
-					camera_drag_ended.emit()
-				else:
-					_set_button_pressed(owner_id, false)
-					_refresh_outputs()
-	elif event is InputEventScreenDrag:
+	else:
+		if _touches.has(idx):
+			var owner_id: String = _touches[idx]
+			_touches.erase(idx)
+			if owner_id == "cam_drag":
+				camera_drag_ended.emit()
+			else:
+				_set_button_pressed(owner_id, false)
+				_refresh_outputs()
+elif event is InputEventScreenDrag:
 		var idx: int = event.index
 		if _touches.has(idx) and _touches[idx] == "cam_drag":
 			camera_dragged.emit(event.relative)
