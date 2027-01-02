@@ -106,6 +106,7 @@ func add_tile(key: String, features: Array) -> void:
 				"surface": Geo.classify_surface(tags),
 				"width": Geo.road_width(tags),
 				"name": str(tags.get("name", highway)),
+				"named": str(tags.get("name", "")).strip_edges() != "",
 				"bbox": Rect2(minx, minz, maxx - minx, maxz - minz),
 			})
 			continue
