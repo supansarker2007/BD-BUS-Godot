@@ -10,6 +10,10 @@ const POLE_COLOR := Color(0.24, 0.25, 0.27)
 const ARM_COLOR := Color(0.31, 0.32, 0.34)
 const SIGN_COLORS := [Color(0.05, 0.34, 0.24), Color(0.08, 0.24, 0.48), Color(0.52, 0.10, 0.10), Color(0.62, 0.48, 0.10), Color(0.12, 0.12, 0.14)]
 var _roads: Dictionary = {}
+var _major: Dictionary = {}
+var _bounds: Dictionary = {}
+var _building := false
+const BUILD_BUDGET_USEC := 6000
 var _node: Node3D = null
 var _pools: MeshInstance3D = null
 var _center := Vector3(INF, 0.0, INF)
@@ -108,6 +112,11 @@ func _update_night_glow() -> void:
 func add_tile(key: String, features: Array) -> void:
 	remove_tile(key)
 	var segs: Array = []
+	var major: Array = []
+	var minx := INF
+	var minz := INF
+	var maxx := -INF
+	var maxz := -INF
 	for f in features:
 		if not (f is Dictionary):
 			continue
@@ -115,9 +124,9 @@ func add_tile(key: String, features: Array) -> void:
 		if not (tags is Dictionary):
 			continue
 		var highway := str(tags.get("highway", ""))
-		if not TileBuilder.ROAD_CLASSES.has(highway):
+		if not TileBuilder.MAJOR_ROADS.has(highway):
 			continue
-		var major := TileBuilder.MAJOR_ROADS.has(highway)
+		var is_major := true
 		var bv := str(tags.get("bridge", "")).strip_edges().to_lower()
 		var is_b := bv != "" and bv != "no"
 		var geometry: Array = f.get("geometry", [])
@@ -130,48 +139,72 @@ func add_tile(key: String, features: Array) -> void:
 				prev = Vector3.INF
 				continue
 			var p := Geo.geo_to_world(float(g.get("lat", 0.0)), float(g.get("lon", 0.0)))
+			minx = minf(minx, p.x)
+			maxx = maxf(maxx, p.x)
+			minz = minf(minz, p.z)
+			maxz = maxf(maxz, p.z)
 			if prev != Vector3.INF:
 				var dx := p.x - prev.x
 				var dz := p.z - prev.z
 				var length := sqrt(dx * dx + dz * dz)
 				if length >= 2.0:
-					segs.append({"ax": prev.x, "az": prev.z, "bx": p.x, "bz": p.z, "dx": dx / length, "dz": dz / length, "len": length, "half": half, "major": major, "bridge": is_b})
+					var seg := {"ax": prev.x, "az": prev.z, "bx": p.x, "bz": p.z, "dx": dx / length, "dz": dz / length, "len": length, "half": half, "major": is_major, "bridge": is_b}
+					segs.append(seg)
+					if is_major and not is_b:
+						major.append(seg)
 			prev = p
 	_roads[key] = segs
+	_major[key] = major
+	if minx < INF:
+		_bounds[key] = Rect2(minx, minz, maxx - minx, maxz - minz)
+	else:
+		_bounds[key] = Rect2(0.0, 0.0, 0.0, 0.0)
 	_dirty = true
+
+
 func remove_tile(key: String) -> void:
 	if _roads.has(key):
 		_roads.erase(key)
+		_major.erase(key)
+		_bounds.erase(key)
 		_dirty = true
+
+
 func set_night(f: float) -> void:
 	_night = clampf(f, 0.0, 1.0)
 	_update_night_glow()
 func update(_delta: float, player_pos: Vector3, night: float) -> void:
 	if absf(night - _night) > 0.001:
 		set_night(night)
+	if _building:
+		return
 	var moved := _center.x == INF or Vector2(player_pos.x - _center.x, player_pos.z - _center.z).length() > REBUILD_MOVE
 	if _dirty or moved:
 		_build(player_pos)
+
+
+func _tile_near(key: String, pos: Vector3, r: float) -> bool:
+	if not _bounds.has(key):
+		return true
+	var b: Rect2 = _bounds[key]
+	var qx := clampf(pos.x, b.position.x, b.position.x + b.size.x) - pos.x
+	var qz := clampf(pos.z, b.position.y, b.position.y + b.size.y) - pos.z
+	return qx * qx + qz * qz <= r * r
+
+
+## Builds street lamps, signs and roadside trees in time slices so driving does
+## not stop for one long rebuild. Small tiles finish in the same call.
 func _build(player_pos: Vector3) -> void:
-	if _node != null:
-		_node.queue_free()
-		_node = null
-	_pools = null
-	_halos = null
-	_shafts = null
-	_trees_mi = null
-	_gv = PackedVector3Array()
-	_gn = PackedVector3Array()
-	_sv = PackedVector3Array()
-	_sn = PackedVector3Array()
-	_node = Node3D.new()
-	_node.name = "StreetDetail"
-	add_child(_node)
+	_building = true
 	_center = player_pos
 	_dirty = false
 	lamps_built = 0
 	signs_built = 0
 	_lamp_pts.clear()
+	_gv = PackedVector3Array()
+	_gn = PackedVector3Array()
+	_sv = PackedVector3Array()
+	_sn = PackedVector3Array()
 	_pv = PackedVector3Array()
 	_pn = PackedVector3Array()
 	_pc = PackedColorArray()
@@ -179,13 +212,14 @@ func _build(player_pos: Vector3) -> void:
 	_hn = PackedVector3Array()
 	_lv = PackedVector3Array()
 	_ln = PackedVector3Array()
+	var tree_xforms: Array = []
+	var tree_points: Array = []
 	var r2 := NEAR_RADIUS * NEAR_RADIUS
-	for key in _roads:
-		for seg in _roads[key]:
-			if not bool(seg["major"]):
-				continue
-			if bool(seg.get("bridge", false)):
-				continue
+	var slice_start := Time.get_ticks_usec()
+	for key in _major:
+		if not _tile_near(str(key), player_pos, NEAR_RADIUS):
+			continue
+		for seg in _major[key]:
 			var ax: float = float(seg["ax"])
 			var az: float = float(seg["az"])
 			var bx: float = float(seg["bx"])
@@ -226,6 +260,54 @@ func _build(player_pos: Vector3) -> void:
 					_add_sign(sx, sz, dx, dz, px, pz, h2)
 					signs_built += 1
 				ss += SIGN_SPACING
+			if Time.get_ticks_usec() - slice_start > BUILD_BUDGET_USEC:
+				await get_tree().process_frame
+				slice_start = Time.get_ticks_usec()
+	# Roadside trees in time slices.
+	if _gfx_trees > 0 and _major.size() > 0:
+		if _tree_mesh == null:
+			_tree_mesh = _make_tree_mesh()
+		var cap := 14 if _gfx_trees == 1 else 34
+		for key in _major:
+			if tree_xforms.size() >= cap or not _tile_near(str(key), player_pos, NEAR_RADIUS):
+				continue
+			for seg in _major[key]:
+				if tree_xforms.size() >= cap:
+					break
+				var ax: float = float(seg["ax"])
+				var az: float = float(seg["az"])
+				var dx: float = float(seg["dx"])
+				var dz: float = float(seg["dz"])
+				var length: float = float(seg["len"])
+				var half: float = float(seg["half"])
+				var px := -dz
+				var pz := dx
+				var base_h := absi(hash("%d_%d|tree" % [int(ax), int(az)]))
+				var s := float(base_h % 10) * 2.0 + 6.0
+				while s < length and tree_xforms.size() < cap:
+					var h := absi(hash("%d|t%d" % [base_h, int(s)]))
+					var side := 1.0 if (h % 2) == 0 else -1.0
+					var off := half + 2.4 + float(h % 7) * 0.12
+					var tx := ax + dx * s + px * side * off
+					var tz := az + dz * s + pz * side * off
+					var qx := tx - player_pos.x
+					var qz := tz - player_pos.z
+					if qx * qx + qz * qz <= r2 and (road_index == null or road_index.clear_of_roads(tx, tz, 1.5, 0.3)):
+						var sc := 0.82 + float(h % 40) * 0.012
+						var basis := Basis(Vector3.UP, float(h % 360) * 0.01745).scaled(Vector3(sc, sc, sc))
+						tree_xforms.append(Transform3D(basis, Vector3(tx, 0.0, tz)))
+						tree_points.append(Vector3(tx, 0.0, tz))
+					s += TREE_SPACING
+				if Time.get_ticks_usec() - slice_start > BUILD_BUDGET_USEC:
+					await get_tree().process_frame
+					slice_start = Time.get_ticks_usec()
+	# Swap in the finished node.
+	var old_node := _node
+	_node = Node3D.new()
+	_node.name = "StreetDetail"
+	add_child(_node)
+	if old_node != null:
+		old_node.queue_free()
 	_add_mesh("Poles", _pv, _pn, _pc, _m_pole, true)
 	_add_mesh("LampHeads", _hv, _hn, PackedColorArray(), _m_head, false)
 	_pools = _add_mesh("LightPools", _lv, _ln, PackedColorArray(), _m_pool, false)
@@ -236,18 +318,54 @@ func _build(player_pos: Vector3) -> void:
 		lb.name = "LampColliders"
 		lb.collision_layer = 1
 		lb.collision_mask = 0
+		var lcs := CollisionShape3D.new()
+		var lshape := ConcavePolygonShape3D.new()
+		var faces := PackedVector3Array()
 		for lp in _lamp_pts:
-			var lcs := CollisionShape3D.new()
-			var lcy := CylinderShape3D.new()
-			lcy.radius = 0.2
-			lcy.height = LAMP_H
-			lcs.shape = lcy
-			lcs.position = Vector3(float(lp.x), LAMP_H * 0.5, float(lp.y))
-			lb.add_child(lcs)
+			_box_faces(faces, float(lp.x), LAMP_H * 0.5, float(lp.y), 0.4, LAMP_H, 0.4)
+		lshape.set_faces(faces)
+		lcs.shape = lshape
+		lb.add_child(lcs)
 		_node.add_child(lb)
-	if _gfx_trees > 0 and _roads.size() > 0:
-		_build_road_trees(player_pos, r2)
+	if not tree_xforms.is_empty():
+		_tree_points = tree_points
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = _tree_mesh
+		mm.instance_count = tree_xforms.size()
+		for i in tree_xforms.size():
+			mm.set_instance_transform(i, tree_xforms[i])
+		_trees_mi = MultiMeshInstance3D.new()
+		_trees_mi.name = "RoadTrees"
+		_trees_mi.multimesh = mm
+		_trees_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_node.add_child(_trees_mi)
+	else:
+		_trees_mi = null
+		_tree_points = tree_points
 	_update_night_glow()
+	_building = false
+
+
+func _box_faces(out: PackedVector3Array, cx: float, cy: float, cz: float, sx: float, sy: float, sz: float) -> void:
+	var x0 := cx - sx * 0.5
+	var x1 := cx + sx * 0.5
+	var y0 := cy - sy * 0.5
+	var y1 := cy + sy * 0.5
+	var z0 := cz - sz * 0.5
+	var z1 := cz + sz * 0.5
+	for q in [
+		[Vector3(x0, y0, z1), Vector3(x0, y1, z1), Vector3(x1, y1, z1), Vector3(x1, y0, z1)],
+		[Vector3(x1, y0, z0), Vector3(x1, y1, z0), Vector3(x0, y1, z0), Vector3(x0, y0, z0)],
+		[Vector3(x1, y0, z1), Vector3(x1, y1, z1), Vector3(x1, y1, z0), Vector3(x1, y0, z0)],
+		[Vector3(x0, y0, z0), Vector3(x0, y1, z0), Vector3(x0, y1, z1), Vector3(x0, y0, z1)],
+		[Vector3(x0, y1, z1), Vector3(x0, y1, z0), Vector3(x1, y1, z0), Vector3(x1, y1, z1)],
+		[Vector3(x0, y0, z0), Vector3(x1, y0, z0), Vector3(x1, y0, z1), Vector3(x0, y0, z1)],
+	]:
+		out.append(q[0]); out.append(q[1]); out.append(q[2])
+		out.append(q[0]); out.append(q[2]); out.append(q[3])
+
+
 func _add_mesh(mesh_name: String, v: PackedVector3Array, n: PackedVector3Array, c: PackedColorArray, mat: Material, shadows: bool) -> MeshInstance3D:
 	if v.is_empty():
 		return null
@@ -335,57 +453,6 @@ func _add_lamp(x: float, z: float, arm_x: float, arm_z: float) -> void:
 		var nrm2 := Vector3(cos(am), 0.25, sin(am)).normalized()
 		_quad(_sv, _sn, PackedColorArray(), b0, t0, t1, b1, nrm2, Color(1, 1, 1))
 		k += 1
-func _build_road_trees(player_pos: Vector3, r2: float) -> void:
-	if _tree_mesh == null:
-		_tree_mesh = _make_tree_mesh()
-	var cap := 14 if _gfx_trees == 1 else 34
-	var xforms: Array = []
-	_tree_points.clear()
-	for key in _roads:
-		for seg in _roads[key]:
-			if xforms.size() >= cap:
-				break
-			if not bool(seg["major"]):
-				continue
-			if bool(seg.get("bridge", false)):
-				continue
-			var ax: float = float(seg["ax"])
-			var az: float = float(seg["az"])
-			var dx: float = float(seg["dx"])
-			var dz: float = float(seg["dz"])
-			var length: float = float(seg["len"])
-			var half: float = float(seg["half"])
-			var px := -dz
-			var pz := dx
-			var base_h := absi(hash("%d_%d|tree" % [int(ax), int(az)]))
-			var s := float(base_h % 10) * 2.0 + 6.0
-			while s < length and xforms.size() < cap:
-				var h := absi(hash("%d|t%d" % [base_h, int(s)]))
-				var side := 1.0 if (h % 2) == 0 else -1.0
-				var off := half + 2.4 + float(h % 7) * 0.12
-				var tx := ax + dx * s + px * side * off
-				var tz := az + dz * s + pz * side * off
-				var qx := tx - player_pos.x
-				var qz := tz - player_pos.z
-				if qx * qx + qz * qz <= r2 and (road_index == null or road_index.clear_of_roads(tx, tz, 1.5, 0.3)):
-					var sc := 0.82 + float(h % 40) * 0.012
-					var basis := Basis(Vector3.UP, float(h % 360) * 0.01745).scaled(Vector3(sc, sc, sc))
-					xforms.append(Transform3D(basis, Vector3(tx, 0.0, tz)))
-					_tree_points.append(Vector3(tx, 0.0, tz))
-				s += TREE_SPACING
-	if xforms.is_empty():
-		return
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.mesh = _tree_mesh
-	mm.instance_count = xforms.size()
-	for i in xforms.size():
-		mm.set_instance_transform(i, xforms[i])
-	_trees_mi = MultiMeshInstance3D.new()
-	_trees_mi.name = "RoadTrees"
-	_trees_mi.multimesh = mm
-	_trees_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_node.add_child(_trees_mi)
 func _make_tree_mesh() -> ArrayMesh:
 	var v := PackedVector3Array()
 	var n := PackedVector3Array()

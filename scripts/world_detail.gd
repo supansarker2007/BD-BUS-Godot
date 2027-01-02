@@ -12,6 +12,9 @@ var _b_lod_mode := 2
 var _b_building_dist := 190.0
 var _b_gfx_dirty := false
 var _b_last_stats: Dictionary = {}
+var _b_building := false
+var _b_build_id := 0
+const BUILD_BUDGET_USEC := 6000
 func _ready() -> void:
 	super._ready()
 	_apply_preset(1)
@@ -35,11 +38,13 @@ func update(delta: float, player_pos: Vector3, tile_key: String) -> void:
 	_pump()
 	if tile_key != "" and tile_key != _b_tile:
 		_start_buildings(tile_key, player_pos)
-	if _b_node != null and _b_pending <= 0:
+	if _b_node != null and _b_pending <= 0 and not _b_building:
 		var moved_b := _b_gfx_dirty or _b_mesh_center.x == INF or Vector2(player_pos.x - _b_mesh_center.x, player_pos.z - _b_mesh_center.z).length() > BUILDING_REBUILD_MOVE
 		if moved_b:
 			_build_buildings(player_pos)
 func _start_buildings(tile_key: String, player_pos: Vector3) -> void:
+	_b_build_id += 1
+	_b_building = false
 	_b_tile = tile_key
 	_b_center = player_pos
 	_b_features.clear()
@@ -145,14 +150,9 @@ func _obb(pts: Array, count: int) -> Dictionary:
 			best = {"cx": a.x + ux * cu + vx * cv, "cz": a.z + uz * cu + vz * cv, "ux": ux, "uz": uz, "w": max_u - min_u, "d": max_v - min_v}
 	return best
 func _build_buildings(center_pos: Vector3) -> void:
-	if _b_node != null:
-		_b_node.queue_free()
-		_b_node = null
-	if _b_collider != null:
-		_b_collider.queue_free()
-		_b_collider = null
-	_b_mesh_center = center_pos
-	_b_gfx_dirty = false
+	_b_build_id += 1
+	var gen := _b_build_id
+	_b_building = true
 	_b_built_count = 0
 	_b_windows = 0
 	_b_lit = 0
@@ -160,14 +160,14 @@ func _build_buildings(center_pos: Vector3) -> void:
 	_b_lod0 = 0
 	_b_lod1 = 0
 	_b_multimesh_draws = 0
-	_b_collider = StaticBody3D.new()
-	_b_collider.name = "BuildingColliders"
-	_b_collider.collision_layer = 1
-	_b_collider.collision_mask = 0
-	add_child(_b_collider)
+	var new_collider := StaticBody3D.new()
+	new_collider.name = "BuildingColliders"
+	new_collider.collision_layer = 1
+	new_collider.collision_mask = 0
 	var buckets: Dictionary = {}
 	_b_water_skips = 0
 	_b_road_skips = 0
+	var slice_start := Time.get_ticks_usec()
 	for f in _b_features:
 		var t: Dictionary = f["t"] if f["t"] is Dictionary else {}
 		var g: Array = f["g"]
@@ -277,11 +277,17 @@ func _build_buildings(center_pos: Vector3) -> void:
 			cs.shape = bs
 			cs.position = Vector3(float(obb["cx"]), box_h * 0.5, float(obb["cz"]))
 			cs.rotation.y = atan2(-uz, ux)
-			_b_collider.add_child(cs)
+			new_collider.add_child(cs)
 		_b_built_count += 1
-	_b_node = Node3D.new()
-	_b_node.name = "Buildings"
-	add_child(_b_node)
+		if Time.get_ticks_usec() - slice_start > BUILD_BUDGET_USEC:
+			await get_tree().process_frame
+			if gen != _b_build_id:
+				new_collider.free()
+				_b_building = false
+				return
+			slice_start = Time.get_ticks_usec()
+	var new_node := Node3D.new()
+	new_node.name = "Buildings"
 	var cast := _b_lod_mode >= 2
 	for key in buckets:
 		var rec: Dictionary = buckets[key]
@@ -298,8 +304,19 @@ func _build_buildings(center_pos: Vector3) -> void:
 		mmi.name = "%s_%s_L%d" % [str(KIT.MODELS[model]["id"]), str(KIT.MODELS[model]["kind"]), lod]
 		mmi.multimesh = mm
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if (cast and lod == KIT.LOD0) else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_b_node.add_child(mmi)
+		new_node.add_child(mmi)
 		_b_multimesh_draws += KIT.draw_calls_per_instance(model, lod)
+	# Swap in the new building set.
+	if _b_node != null:
+		_b_node.queue_free()
+	if _b_collider != null:
+		_b_collider.queue_free()
+	_b_node = new_node
+	_b_collider = new_collider
+	add_child(_b_node)
+	add_child(_b_collider)
+	_b_mesh_center = center_pos
+	_b_gfx_dirty = false
 	_b_last_stats = {
 		"preset": _b_gfx_preset,
 		"buildings": _b_built_count,
@@ -310,6 +327,7 @@ func _build_buildings(center_pos: Vector3) -> void:
 		"building_triangles": _b_tris(buckets),
 		"road_skips": _b_road_skips,
 	}
+	_b_building = false
 func _b_tris(buckets: Dictionary) -> int:
 	var total := 0
 	for key in buckets:
