@@ -2,62 +2,87 @@ extends RefCounted
 const CELL := 64.0
 var _cells: Dictionary = {}
 var _cells_by_tile: Dictionary = {}
-func add_tile(tile_key: String, features: Array, context_features: Array = []) -> void:
+var _info_cache: Dictionary = {}
+func add_tile(tile_key: String, features: Array, context_features: Array = [], profiles_override = null) -> void:
 	if _cells_by_tile.has(tile_key):
 		remove_tile(tile_key)
+	_info_cache.clear()
 	var touched: Dictionary = {}
-	var bridge_profiles := RoadShape.bridge_profiles(features, context_features)
+	var bridge_profiles: Dictionary = profiles_override if profiles_override is Dictionary else RoadShape.bridge_profiles(features, context_features)
 	for feature_index in features.size():
-		var feature = features[feature_index]
-		if not (feature is Dictionary):
-			continue
-		var tags = feature.get("tags", {})
-		if not (tags is Dictionary):
-			continue
-		var highway := str(tags.get("highway", ""))
-		if not TileBuilder.ROAD_CLASSES.has(highway):
-			continue
-		var geometry: Array = feature.get("geometry", [])
-		if geometry.size() < 2:
-			continue
-		var surface := Geo.classify_surface(tags)
-		var is_bridge := RoadShape.is_bridge(tags)
-		var is_flyover := is_bridge and RoadShape.bridge_style(tags) == "flyover"
-		var half := Geo.road_width(tags) * 0.5
-		var pts := PackedVector3Array()
-		if is_bridge:
-			var profile: Dictionary = bridge_profiles.get(feature_index, {})
-			if profile.is_empty():
-				continue
-			pts = profile["pts"]
-			half = RoadShape.tight_bend_half(pts, RoadShape.bridge_width(tags) * 0.5)
-		else:
-			pts = RoadShape.ground_pts(geometry)
-		if pts.size() < 2:
-			continue
-		if TileBuilder.DRIVABLE.has(highway):
-			var hs := absi(hash("%s|%d|%d" % [highway, int(pts[0].x * 0.1), int(pts[0].z * 0.1)]))
-			for i in pts.size():
-				if is_bridge and (i == 0 or i == pts.size() - 1):
-					continue
-				pts[i].y += RoadShape.surface_bump(pts[i].x, pts[i].z, hs)
-		for i in range(pts.size() - 1):
-			var a := pts[i]
-			var b := pts[i + 1]
-			var seg := b - a
-			var length_sq := seg.x * seg.x + seg.z * seg.z
-			if length_sq < 0.01:
-				continue
-			var rec := {
-				"t": tile_key, "ax": a.x, "az": a.z, "ay": a.y,
-				"bx": b.x, "bz": b.z, "by": b.y,
-				"abx": seg.x, "abz": seg.z, "ab_len2": length_sq,
-				"half": half, "surface": surface, "highway": highway,
-				"bridge": is_bridge, "flyover": is_flyover,
-			}
-			_register(rec, touched)
+		_add_feature(feature_index, features, tile_key, bridge_profiles, touched)
 	_cells_by_tile[tile_key] = touched.keys()
+
+
+func add_tile_async(tile_key: String, features: Array, context_features: Array, profiles_override, tree: SceneTree, budget_usec: int = 6000) -> void:
+	if _cells_by_tile.has(tile_key):
+		remove_tile(tile_key)
+	_info_cache.clear()
+	var touched: Dictionary = {}
+	var bridge_profiles: Dictionary = profiles_override if profiles_override is Dictionary else RoadShape.bridge_profiles(features, context_features)
+	var slice_start := Time.get_ticks_usec()
+	for feature_index in features.size():
+		_add_feature(feature_index, features, tile_key, bridge_profiles, touched)
+		if Time.get_ticks_usec() - slice_start > budget_usec:
+			await tree.process_frame
+			slice_start = Time.get_ticks_usec()
+	_cells_by_tile[tile_key] = touched.keys()
+
+
+func _add_feature(feature_index: int, features: Array, tile_key: String, bridge_profiles: Dictionary, touched: Dictionary) -> void:
+	var feature = features[feature_index]
+	if not (feature is Dictionary):
+		return
+	var tags = feature.get("tags", {})
+	if not (tags is Dictionary):
+		return
+	var highway := str(tags.get("highway", ""))
+	if not TileBuilder.ROAD_CLASSES.has(highway):
+		return
+	var geometry: Array = feature.get("geometry", [])
+	if geometry.size() < 2:
+		return
+	var surface := Geo.classify_surface(tags)
+	var is_bridge := RoadShape.is_bridge(tags)
+	var is_flyover := is_bridge and RoadShape.bridge_style(tags) == "flyover"
+	var half := Geo.road_width(tags) * 0.5
+	var pts := PackedVector3Array()
+	if is_bridge:
+		var profile: Dictionary = bridge_profiles.get(feature_index, {})
+		if profile.is_empty():
+			return
+		pts = profile["pts"]
+		half = RoadShape.tight_bend_half(pts, RoadShape.bridge_width(tags) * 0.5)
+	else:
+		pts = RoadShape.ground_pts(geometry)
+	if pts.size() < 2:
+		return
+	if TileBuilder.DRIVABLE.has(highway):
+		var hs := absi(hash("%s|%d|%d" % [highway, int(pts[0].x * 0.1), int(pts[0].z * 0.1)]))
+		for i in pts.size():
+			if is_bridge and (i == 0 or i == pts.size() - 1):
+				continue
+			pts[i].y += RoadShape.surface_bump(pts[i].x, pts[i].z, hs)
+	for i in range(pts.size() - 1):
+		var a := pts[i]
+		var b := pts[i + 1]
+		var seg := b - a
+		var length_sq := seg.x * seg.x + seg.z * seg.z
+		if length_sq < 0.01:
+			continue
+		var rec := {
+			"t": tile_key, "ax": a.x, "az": a.z, "ay": a.y,
+			"bx": b.x, "bz": b.z, "by": b.y,
+			"abx": seg.x, "abz": seg.z, "ab_len2": length_sq,
+			"half": half, "surface": surface, "highway": highway,
+			"bridge": is_bridge, "flyover": is_flyover,
+		}
+		_register(rec, touched)
+
+
+
 func remove_tile(tile_key: String) -> void:
+	_info_cache.clear()
 	if not _cells_by_tile.has(tile_key):
 		return
 	for cell in _cells_by_tile[tile_key]:
@@ -86,6 +111,11 @@ func _register(rec: Dictionary, touched: Dictionary) -> void:
 				_cells[cell] = []
 			_cells[cell].append(rec)
 func info_at(pos: Vector3) -> Dictionary:
+	var cache_key := Vector3i(int(floorf(pos.x * 2.0)), int(floorf(pos.y * 2.0)), int(floorf(pos.z * 2.0)))
+	if _info_cache.has(cache_key):
+		return _info_cache[cache_key]
+	if _info_cache.size() > 4096:
+		_info_cache.clear()
 	var cell := Vector2i(int(floorf(pos.x / CELL)), int(floorf(pos.z / CELL)))
 	var out := {"surface": "dirt", "highway": "road", "bridge": false, "flyover": false, "on": false}
 	if not _cells.has(cell):
@@ -110,6 +140,7 @@ func info_at(pos: Vector3) -> Dictionary:
 			out["bridge"] = bool(rec.get("bridge", false))
 			out["flyover"] = bool(rec.get("flyover", false))
 			out["on"] = true
+	_info_cache[cache_key] = out
 	return out
 func _margin(pos: Vector3, rec: Dictionary, radius: float, shoulder: float) -> float:
 	var apx: float = pos.x - float(rec["ax"])
