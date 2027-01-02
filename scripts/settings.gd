@@ -53,7 +53,7 @@ const FX_NAMES := {
 const SECTIONS := {
 	"graphics": {"quality": 1, "fps_limit": 2, "resolution_scale": 1, "shadow_quality": 1, "view_distance": 1, "anti_aliasing": 0, "show_performance": false, "building_detail": 2, "trees": 1, "ground_detail": 1, "reflections": 1, "glow": 1, "light_shafts": 0, "vignette": 1, "bus_pbr": 1},
 	"sound": {"master": 0.85, "engine": 0.90, "environment": 0.80, "traffic": 0.80, "music": 0.50},
-	"controls": {"steering_sensitivity": 1.0, "button_layout": 0, "vibration": true, "camera_sensitivity": 1.0, "minimap_heading_up": 0},
+	"controls": {"steering_sensitivity": 1.0, "button_layout": 0, "vibration": true, "camera_sensitivity": 1.0, "minimap_heading_up": 0, "minimap_range_m": 600.0},
 }
 
 var values: Dictionary = {}
@@ -107,7 +107,7 @@ func get_value(section: String, key: String):
 	return values.get(section, {}).get(key, SECTIONS.get(section, {}).get(key))
 
 
-func set_value(section: String, key: String, v) -> void:
+func set_value(section: String, key: String, v):
 	if not values.has(section) or not values[section].has(key):
 		return
 	values[section][key] = v
@@ -149,6 +149,7 @@ func _sanitize() -> void:
 	c["vibration"] = bool(c["vibration"])
 	c["camera_sensitivity"] = clampf(float(c["camera_sensitivity"]), 0.3, 2.5)
 	c["minimap_heading_up"] = clampi(int(c["minimap_heading_up"]), 0, 1)
+	c["minimap_range_m"] = clampf(float(c.get("minimap_range_m", 600.0)), 300.0, 1500.0)
 
 
 ## Render values the current settings ask for (what apply() will set).
