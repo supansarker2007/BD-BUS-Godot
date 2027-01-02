@@ -1,3 +1,9 @@
+## Done in v0.18.0 (engine, gearbox, air brake, horn and music sound)
+- Engine sound follows the real gearbox rpm: idle rumble at low rpm, pitch and volume rise with rpm, each gear has its own pitch range through the gearbox, a low load throb sounds when the bus pulls from a stop or uphill, and both fall when the pedal lifts.
+- Short gearshift clunk on every upshift and downshift (different pitch), soft air-brake hiss on the foot brake and on handbrake set/release, and the two-tone horn from the existing HORN button.
+- Calm original background music (16 s seamless loop, synthesised in code at 8 kHz mono, about 256 KB in memory, no audio files in the repo). Music fades in while driving and fades out when paused or when a menu or summary is open. Engine and Music volume sliders in Settings apply live and are saved.
+- All audio is guarded: when there is no audio driver (headless, Dummy) the sound code builds and plays nothing and never fails. Headless checks 13-20 pass. Version 0.18.0, versionCode 141.
+
 ## Done in v0.17.0 (driving feel: pedal, brake, 6-speed gearbox)
 - Six forward gears plus reverse with a real gearbox feel: each gear pulls through a clear power band, shifts are short and blended, and the auto-clutch slips at low speed so the bus never stalls. Reverse has its own realistic 22 km/h cap.
 - Pedal has a soft, heavy launch then a strong pull. Brake pedal is soft at first and strong at the end. Handbrake holds the bus on a slope. Lifting off the throttle gives engine braking. The touch and keyboard controls are unchanged in layout.
