@@ -271,12 +271,12 @@ func _on_start_here(pos: Vector3, heading: float) -> void:
 		if city_txt != "":
 			_city_name = city_txt
 		_start_target = Vector2(pos.x, pos.z)
-	var ll: Vector2 = Geo.world_to_lat_lon(pos)
-	_start_lat = ll.x
-	_start_lon = ll.y
-	if route != null:
-		route.route_origin = Vector3(pos.x, 0.0, pos.z)
-	_fuel_mark_ok = false
+		var ll: Vector2 = Geo.world_to_lat_lon(pos)
+		_start_lat = ll.x
+		_start_lon = ll.y
+		if route != null:
+			route.route_origin = Vector3(pos.x, 0.0, pos.z)
+		_fuel_mark_ok = false
 	bus.place(pos, heading)
 	_safe_pos = pos
 	_safe_heading = heading
