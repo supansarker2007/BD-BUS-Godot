@@ -1,11 +1,9 @@
 extends RefCounted
-## Hea Coach — design file for the v0.16.0 bus model.
+## Hea Coach — design file for the v0.16.9 bus model.
 ## Owns the livery colours, stripe, lettering, destination and body style of
 ## this bus, so one bus can be restyled without touching any other bus.
 ## Source colours: green body, yellow band with red pinstripe, cream roof (Hea Coach).
-## Basis: the v0.15.1 palette of this bus folder (set from public photos of
-## the operator's buses). Online photo check on 2026-12-29 was not possible
-## (web search was down); confirm the shades against a phone photo.
+## Basis: Hea Coach palette kept; no clear operator photo found in the 2027-01 photo check, so this palette is unconfirmed.
 
 static func data() -> Dictionary:
 	return {

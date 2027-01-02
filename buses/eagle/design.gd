@@ -1,11 +1,9 @@
 extends RefCounted
-## Eagle Express — design file for the v0.16.0 bus model.
+## Eagle Express — design file for the v0.16.9 bus model.
 ## Owns the livery colours, stripe, lettering, destination and body style of
 ## this bus, so one bus can be restyled without touching any other bus.
-## Source colours: blue body, yellow band with red pinstripe, white roof (Eagle Express coaches; v0.15.1 palette).
-## Basis: the v0.15.1 palette of this bus folder (set from public photos of
-## the operator's buses). Online photo check on 2026-12-29 was not possible
-## (web search was down); confirm the shades against a phone photo.
+## Source colours: blue body, yellow band with red pinstripe, white roof (Eagle Express coaches).
+## Basis: Eagle Express palette kept; the 2027-01 photo check found operator video posts but no clear livery photo, so this palette is unconfirmed.
 
 static func data() -> Dictionary:
 	return {

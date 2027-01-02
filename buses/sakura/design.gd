@@ -1,11 +1,9 @@
 extends RefCounted
-## Sakura Paribahan — design file for the v0.16.0 bus model.
+## Sakura Paribahan — design file for the v0.16.9 bus model.
 ## Owns the livery colours, stripe, lettering, destination and body style of
 ## this bus, so one bus can be restyled without touching any other bus.
 ## Source colours: pink body, white wave stripe with gold pinstripe, light roof (Sakura Paribahan).
-## Basis: the v0.15.1 palette of this bus folder (set from public photos of
-## the operator's buses). Online photo check on 2026-12-29 was not possible
-## (web search was down); confirm the shades against a phone photo.
+## Basis: Sakura Paribahan palette kept; the 2027-01 photo check found only a video snippet of a green-white Sakura bus, not a reliable fleet photo, so this palette is unconfirmed.
 
 static func data() -> Dictionary:
 	return {

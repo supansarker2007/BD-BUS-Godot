@@ -1,11 +1,9 @@
 extends RefCounted
-## Soudia Paribahan — design file for the v0.16.0 bus model.
+## Soudia Coach Service — design file for the v0.16.9 bus model.
 ## Owns the livery colours, stripe, lettering, destination and body style of
 ## this bus, so one bus can be restyled without touching any other bus.
-## Source colours: dark green body, gold band with cream pinstripe, cream roof (Soudia Paribahan).
-## Basis: the v0.15.1 palette of this bus folder (set from public photos of
-## the operator's buses). Online photo check on 2026-12-29 was not possible
-## (web search was down); confirm the shades against a phone photo.
+## Source colours: dark green body, gold band with cream pinstripe, cream roof (Soudia Coach Service).
+## Basis: Soudia Coach Service palette kept; the 2027-01 photo check found only the operator Facebook photo page, no clear bus still, so this palette is unconfirmed.
 
 static func data() -> Dictionary:
 	return {

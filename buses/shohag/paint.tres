@@ -2,6 +2,6 @@
 
 [resource]
 resource_name = "shohag_paint"
-albedo_color = Color(0.780, 0.220, 0.080, 1)
+albedo_color = Color(0.800, 0.230, 0.060, 1)
 metallic = 0.25
 roughness = 0.42

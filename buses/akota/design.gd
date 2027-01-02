@@ -1,11 +1,9 @@
 extends RefCounted
-## Akota Paribahan — design file for the v0.16.0 bus model.
+## Akota Paribahan — design file for the v0.16.9 bus model.
 ## Owns the livery colours, stripe, lettering, destination and body style of
 ## this bus, so one bus can be restyled without touching any other bus.
-## Source colours: green body, yellow and red double stripe, cream roof (Akota Paribahan local buses, Dhaka).
-## Basis: the v0.15.1 palette of this bus folder (set from public photos of
-## the operator's buses). Online photo check on 2026-12-29 was not possible
-## (web search was down); confirm the shades against a phone photo.
+## Source colours: green body, yellow band over red pinstripe, cream roof (Dhaka local bus, v0.15.1 palette).
+## Basis: Dhaka local bus palette kept; no clear operator-licensed photo found for Akota itself in the 2027-01 photo check, so the bright local-bus scheme stays.
 
 static func data() -> Dictionary:
 	return {

@@ -1,11 +1,9 @@
 extends RefCounted
-## Bikash Paribahan — design file for the v0.16.0 bus model.
+## Bikash Paribahan — design file for the v0.16.9 bus model.
 ## Owns the livery colours, stripe, lettering, destination and body style of
 ## this bus, so one bus can be restyled without touching any other bus.
-## Source colours: blue body, yellow and red double stripe, white roof (Bikash Paribahan city buses, Dhaka).
-## Basis: the v0.15.1 palette of this bus folder (set from public photos of
-## the operator's buses). Online photo check on 2026-12-29 was not possible
-## (web search was down); confirm the shades against a phone photo.
+## Source colours: sky blue body, yellow band with red pinstripe, white roof (Dhaka city bus, v0.15.1 palette).
+## Basis: Dhaka city bus palette kept; no clear operator photo found in the 2027-01 photo check, so the blue/yellow city scheme stays.
 
 static func data() -> Dictionary:
 	return {
